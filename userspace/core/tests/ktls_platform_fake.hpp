@@ -33,6 +33,7 @@ namespace lsprivilege::session::backend::dirtywrap::test_fake {
         TlsEnable,
         UnixPair,
         CreatePipe,
+        ResetTaskFrag,
         SpliceFileToPipe,
         SplicePipeToTls,
         SplicePairToPipe,
@@ -95,6 +96,10 @@ namespace lsprivilege::session::backend::dirtywrap::test_fake {
         std::int32_t pipes_created = 0;
         std::int32_t unix_pairs_created = 0;
         std::int32_t tls_enabled = 0;
+        std::int32_t task_frag_reset_calls = 0;
+        std::vector<std::uint64_t> task_frag_reset_page_sizes{};
+        std::vector<std::size_t> task_frag_reset_stage_counts{};
+        std::vector<std::size_t> task_frag_reset_tls_counts{};
         std::int32_t records_flushed = 0;
         std::int32_t verify_read_calls = 0;
         std::int32_t read_calls = 0;

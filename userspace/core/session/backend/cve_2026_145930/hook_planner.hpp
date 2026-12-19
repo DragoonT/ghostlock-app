@@ -74,6 +74,13 @@ namespace lsprivilege::session::backend::dirtywrap {
                         std::string_view dynamic_symbol,
                         std::uint64_t payload_length,
                         std::uint64_t page_size) noexcept;
+
+    /* True when the plan's cave payload range, trampoline block, hook word,
+     * and payload length stay within image bounds. */
+    [[nodiscard]] bool hook_plan_fits_image(
+        const elf::Elf64Image &image,
+        const HookPlacementPlan &plan,
+        std::uint64_t payload_length) noexcept;
 } // namespace lsprivilege::session::backend::dirtywrap
 
 #endif

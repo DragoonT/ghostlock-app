@@ -8,7 +8,7 @@
 #include <span>
 
 namespace lsprivilege::session::backend::dirtywrap {
-    inline constexpr std::uint32_t kDefaultAttemptBudget = 64;
+    inline constexpr std::uint32_t kDefaultAttemptBudget = 128;
 
     struct WriteRequest final {
         /* target_fd is borrowed and used only by the default direct access
@@ -45,6 +45,7 @@ namespace lsprivilege::session::backend::dirtywrap {
         SocketPair,
         Pipe,
         TargetToPipe,
+        FragExhaust,
         TargetToTls,
         FillerSend,
         FillerToPipe,
@@ -102,8 +103,9 @@ namespace lsprivilege::session::backend::dirtywrap {
          * acquired fds are closed on failure. */
         [[nodiscard]] std::int32_t prepare() noexcept;
 
-        /* Write the request in page-bounded chunks. attempt_budget bounds the
-         * total number of chunk attempts for the whole request. */
+        /* Write the request in page-bounded chunks whose length leaves room
+         * in each page for the TLS record overhead and filler. attempt_budget
+         * bounds the total number of chunk attempts for the whole request. */
         [[nodiscard]] WriteResult write(
             const WriteRequest &request,
             std::uint32_t attempt_budget = kDefaultAttemptBudget) noexcept;

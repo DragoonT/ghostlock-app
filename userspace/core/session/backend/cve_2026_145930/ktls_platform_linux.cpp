@@ -11,6 +11,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
@@ -116,6 +118,77 @@ namespace lsprivilege::session::backend::dirtywrap::platform {
             return -1;
         }
         return pipe2(fds, O_CLOEXEC);
+    }
+
+    std::int32_t reset_task_page_frag(std::uint64_t page_size) noexcept {
+        constexpr std::size_t kChunkLength = 2048;
+        constexpr std::size_t kPipeCount = 8;
+        /* SKB_FRAG_PAGE_ORDER is get_order(32768), so the cached compound
+         * page is PAGE_SIZE << get_order(32768), i.e. max(PAGE_SIZE, 32768)
+         * for every power-of-two page size. Consuming that many bytes
+         * guarantees at least one rollover to a freshly allocated page. */
+        constexpr std::uint64_t kMinimumFragBytes = 32768;
+
+        if (page_size == 0 || (page_size & (page_size - 1)) != 0) {
+            errno = EINVAL;
+            return -1;
+        }
+        const std::uint64_t target = std::max(page_size, kMinimumFragBytes);
+
+        std::int32_t pair_fds[2] = {-1, -1};
+        std::int32_t pipes[kPipeCount][2];
+        for (auto &pipe : pipes) {
+            pipe[0] = -1;
+            pipe[1] = -1;
+        }
+        const auto cleanup = [&]() noexcept {
+            for (auto &pipe : pipes) {
+                close_fd(pipe[1]);
+                close_fd(pipe[0]);
+            }
+            close_fd(pair_fds[1]);
+            close_fd(pair_fds[0]);
+        };
+
+        if (open_unix_stream_pair(pair_fds) != 0) {
+            cleanup();
+            return -1;
+        }
+        for (auto &pipe : pipes) {
+            if (create_pipe(pipe) != 0) {
+                cleanup();
+                return -1;
+            }
+        }
+
+        std::array<std::byte, kChunkLength> chunk_bytes{};
+        std::uint64_t remaining = target;
+        std::size_t pipe_index = 0;
+        while (remaining > 0) {
+            const std::size_t chunk = static_cast<std::size_t>(
+                std::min<std::uint64_t>(
+                    remaining,
+                    static_cast<std::uint64_t>(kChunkLength)));
+            const std::int64_t sent = send_bytes(
+                pair_fds[1], chunk_bytes.data(), chunk, false);
+            if (sent != static_cast<std::int64_t>(chunk)) {
+                if (sent >= 0) errno = EIO;
+                cleanup();
+                return -1;
+            }
+            const std::int64_t spliced = splice_bytes(
+                pair_fds[0], nullptr, pipes[pipe_index][1], nullptr, chunk,
+                false);
+            if (spliced != static_cast<std::int64_t>(chunk)) {
+                if (spliced >= 0) errno = EIO;
+                cleanup();
+                return -1;
+            }
+            remaining -= chunk;
+            pipe_index = (pipe_index + 1) % kPipeCount;
+        }
+        cleanup();
+        return 0;
     }
 
     void close_fd(std::int32_t fd) noexcept {

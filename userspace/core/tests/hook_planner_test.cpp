@@ -30,6 +30,7 @@ namespace {
     constexpr std::uint32_t kBtiC = 0xD503245FU;
     constexpr std::uint32_t kPaciasp = 0xD503233FU;
     constexpr std::uint32_t kPacibsp = 0xD503237FU;
+    constexpr std::uint32_t kSubSp = 0xD10043FFU;
 
     void put_u8(std::vector<std::byte> &bytes, std::uint64_t offset,
                 std::uint32_t value) {
@@ -582,6 +583,66 @@ namespace {
         check_block(bytes, *plan);
     }
 
+    void test_hook_target_plan_fits_image() {
+        {
+            FixtureOptions options;
+            options.image_size = 0x2000;
+            options.segments.push_back(
+                    SegmentSpec{5, 0x800, 0x401000, 0x200, 0x200,
+                                0x1000});
+            options.text_offset = 0x800;
+            options.text_size = 0x200;
+            options.symbol_file_offset = 0x880;
+            options.symbol_vaddr = 0x401080;
+            options.symbol_size = 8;
+            options.words = {kPaciasp, kSubSp};
+            const std::vector<std::byte> bytes = build_fixture(options);
+            const Elf64Image image = parse_ok(bytes);
+            const auto plan = plan_hook_placement(
+                    image, "target", 0x600, 0x1000);
+            assert(plan.has_value());
+            assert(plan->landing_pads_skipped == 1);
+            assert(plan->original_instruction == kSubSp);
+            assert(plan->code_cave.file_offset == 0xA00);
+            assert(plan->code_cave.length == 0x600);
+            assert(hook_plan_fits_image(image, *plan, 0x600));
+            assert(!hook_plan_fits_image(image, *plan, 0x601));
+            assert(!hook_plan_fits_image(image, *plan, 0));
+        }
+        {
+            const FixtureOptions options =
+                    standard_options(0xC00, 8, {kStpWord, kNopWord});
+            const std::vector<std::byte> bytes = build_fixture(options);
+            const Elf64Image image = parse_ok(bytes);
+            const auto planned = plan_hook_placement(
+                    image, "target", 0x40, 0x1000);
+            assert(planned.has_value());
+            const HookPlacementPlan plan = *planned;
+            assert(hook_plan_fits_image(image, plan, 0x40));
+            const std::uint64_t image_size =
+                    static_cast<std::uint64_t>(image.bytes().size());
+
+            HookPlacementPlan mutated = plan;
+            mutated.code_cave.length = 0x3F;
+            assert(!hook_plan_fits_image(image, mutated, 0x40));
+            mutated = plan;
+            mutated.code_cave.file_offset = image_size;
+            assert(!hook_plan_fits_image(image, mutated, 0x40));
+            mutated = plan;
+            mutated.code_cave.file_offset = image_size - 0x10;
+            assert(!hook_plan_fits_image(image, mutated, 0x40));
+            mutated = plan;
+            mutated.trampoline_file_offset = image_size;
+            assert(!hook_plan_fits_image(image, mutated, 0x40));
+            mutated = plan;
+            mutated.trampoline_file_offset = image_size - 8;
+            assert(!hook_plan_fits_image(image, mutated, 0x40));
+            mutated = plan;
+            mutated.in_block_position = 13;
+            assert(!hook_plan_fits_image(image, mutated, 0x40));
+        }
+    }
+
     void test_branch_out_of_range() {
         FixtureOptions options;
         options.image_size = 0x1200;
@@ -613,6 +674,7 @@ int main() {
     test_overlap_and_block_bounds();
     test_trampoline_block_segment_bounds();
     test_tail_slack_cave_preserved();
+    test_hook_target_plan_fits_image();
     test_branch_out_of_range();
     return 0;
 }

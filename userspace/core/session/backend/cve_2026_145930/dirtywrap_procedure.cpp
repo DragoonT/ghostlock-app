@@ -458,19 +458,11 @@ namespace lsprivilege::session::backend::dirtywrap {
                 static_cast<std::uint64_t>(page_size_value);
 
         const std::string crash_dump_path(kDirtyWrapCrashDumpPath);
-        const std::string libc_path(kDirtyWrapLibcPath);
         support::UniqueFd crash_dump_fd(
                 ::open(crash_dump_path.c_str(), O_RDONLY | O_CLOEXEC));
         if (!crash_dump_fd.valid()) {
             pr_warning("dirtywrap: open %s failed errno=%d\n",
                        crash_dump_path.c_str(), errno);
-            return StageResult::CleanSkip;
-        }
-        support::UniqueFd libc_fd(
-                ::open(libc_path.c_str(), O_RDONLY | O_CLOEXEC));
-        if (!libc_fd.valid()) {
-            pr_warning("dirtywrap: open %s failed errno=%d\n",
-                       libc_path.c_str(), errno);
             return StageResult::CleanSkip;
         }
         auto crash_dump_parsed =
@@ -481,43 +473,60 @@ namespace lsprivilege::session::backend::dirtywrap {
                        static_cast<unsigned int>(crash_dump_parsed.error()));
             return StageResult::CleanSkip;
         }
-        auto libc_parsed = elf::Elf64Image::parse_fd(libc_fd.get());
-        if (!libc_parsed.has_value()) {
-            pr_warning("dirtywrap: parse %s failed (error=%u)\n",
-                       libc_path.c_str(),
-                       static_cast<unsigned int>(libc_parsed.error()));
-            return StageResult::CleanSkip;
-        }
         elf::Elf64Image &crash_dump_image = *crash_dump_parsed;
-        elf::Elf64Image &libc_image = *libc_parsed;
         if (crash_dump_image.bytes().size() < helper_bytes.size()) {
             pr_warning("dirtywrap: crash_dump image smaller than helper\n");
             return StageResult::CleanSkip;
         }
 
-        const std::expected<HookPlacementPlan, HookPlanError> plan_result =
-                plan_hook_placement(libc_image, kDirtyWrapHookSymbol,
-                                    linked.payload_length, page_size);
-        if (!plan_result.has_value()) {
-            pr_warning("dirtywrap: hook plan failed (error=%u)\n",
-                       static_cast<unsigned int>(plan_result.error()));
+        support::UniqueFd hook_target_fd;
+        std::optional<elf::Elf64Image> hook_target_image;
+        HookPlacementPlan plan{};
+        for (const DirtyWrapHookCandidate &candidate :
+             kDirtyWrapHookCandidates) {
+            const std::string candidate_path(candidate.path);
+            support::UniqueFd candidate_fd(
+                    ::open(candidate_path.c_str(), O_RDONLY | O_CLOEXEC));
+            if (!candidate_fd.valid()) {
+                pr_warning("dirtywrap: hook candidate %s open failed errno=%d\n",
+                           candidate_path.c_str(), errno);
+                continue;
+            }
+            auto candidate_parsed =
+                    elf::Elf64Image::parse_fd(candidate_fd.get());
+            if (!candidate_parsed.has_value()) {
+                pr_warning("dirtywrap: hook candidate %s parse failed (error=%u)\n",
+                           candidate_path.c_str(),
+                           static_cast<unsigned int>(
+                                   candidate_parsed.error()));
+                continue;
+            }
+            const std::expected<HookPlacementPlan, HookPlanError>
+                    plan_result = plan_hook_placement(
+                            *candidate_parsed, candidate.symbol,
+                            linked.payload_length, page_size);
+            if (!plan_result.has_value()) {
+                pr_warning("dirtywrap: hook candidate %s plan failed (error=%u)\n",
+                           candidate_path.c_str(),
+                           static_cast<unsigned int>(plan_result.error()));
+                continue;
+            }
+            if (!hook_plan_fits_image(*candidate_parsed, *plan_result,
+                                      linked.payload_length)) {
+                pr_warning("dirtywrap: hook candidate %s plan outside image\n",
+                           candidate_path.c_str());
+                continue;
+            }
+            hook_target_fd = std::move(candidate_fd);
+            hook_target_image.emplace(std::move(*candidate_parsed));
+            plan = *plan_result;
+            break;
+        }
+        if (!hook_target_fd.valid() || !hook_target_image.has_value()) {
+            pr_warning("dirtywrap: no usable hook target candidate found\n");
             return StageResult::CleanSkip;
         }
-        HookPlacementPlan plan = *plan_result;
-        const std::uint64_t libc_size =
-                static_cast<std::uint64_t>(libc_image.bytes().size());
-        if (plan.code_cave.length < linked.payload_length ||
-            plan.code_cave.file_offset > libc_size ||
-            linked.payload_length >
-                    libc_size - plan.code_cave.file_offset ||
-            plan.trampoline_file_offset > libc_size ||
-            kHookBlockSize >
-                    libc_size - plan.trampoline_file_offset ||
-            static_cast<std::uint64_t>(plan.in_block_position) >
-                    kHookBlockSize - 4U) {
-            pr_warning("dirtywrap: hook plan outside libc image\n");
-            return StageResult::CleanSkip;
-        }
+        elf::Elf64Image &hook_image = *hook_target_image;
 
         std::string vendor_path;
         for (const std::string_view candidate_view : kDirtyWrapVendorTargets) {
@@ -609,7 +618,8 @@ namespace lsprivilege::session::backend::dirtywrap {
                     .selinux_unknown = selinux_unknown});
         };
 
-        auto gate_result = UmhGate::setup(as_view(runtime.home_dir));
+        auto gate_result = UmhGate::setup(as_view(runtime.home_dir),
+                                          kDirtyWrapInitMutexBasePath);
         if (!gate_result.has_value()) {
             pr_warning("dirtywrap: gate setup failed (error=%u home=%s)\n",
                        static_cast<unsigned int>(gate_result.error()),
@@ -627,10 +637,7 @@ namespace lsprivilege::session::backend::dirtywrap {
             pr_warning("dirtywrap: gate path exceeds module field capacity\n");
             return fail_with_cleanup();
         }
-        std::string mutex_path = gate->gate_dir();
-        mutex_path.push_back('/');
-        mutex_path.append(kDirtyWrapInitMutexName.data(),
-                          kDirtyWrapInitMutexName.size());
+        const std::string &mutex_path = gate->init_mutex_path();
         if (dirtywrap_validate_path(
                     as_view(mutex_path),
                     static_cast<std::size_t>(
@@ -716,20 +723,20 @@ namespace lsprivilege::session::backend::dirtywrap {
             return fail_with_cleanup();
         }
         const RegisterResult cave_region = transaction.register_region(
-                libc_fd.get(), plan.code_cave.file_offset,
+                hook_target_fd.get(), plan.code_cave.file_offset,
                 linked.payload_length);
         if (!cave_region.ok()) {
-            pr_warning("dirtywrap: register libc cave region failed (error=%u errno=%d)\n",
+            pr_warning("dirtywrap: register hook cave region failed (error=%u errno=%d)\n",
                        static_cast<unsigned int>(cave_region.error),
                        cave_region.error_number);
             return fail_with_cleanup();
         }
         const RegisterResult trampoline_region =
                 transaction.register_region(
-                        libc_fd.get(), plan.trampoline_file_offset,
-                        kHookBlockSize);
+                        hook_target_fd.get(),
+                        plan.trampoline_file_offset, kHookBlockSize);
         if (!trampoline_region.ok()) {
-            pr_warning("dirtywrap: register libc trampoline region failed (error=%u errno=%d)\n",
+            pr_warning("dirtywrap: register hook trampoline region failed (error=%u errno=%d)\n",
                        static_cast<unsigned int>(trampoline_region.error),
                        trampoline_region.error_number);
             return fail_with_cleanup();
@@ -792,14 +799,14 @@ namespace lsprivilege::session::backend::dirtywrap {
         support::run_state::enter("patch_hook");
         if (!patch_region(
                     cave_region.id,
-                    libc_image.bytes().subspan(
+                    hook_image.bytes().subspan(
                             static_cast<std::size_t>(
                                     plan.code_cave.file_offset),
                             static_cast<std::size_t>(
                                     linked.payload_length)),
                     std::span<const std::byte>(built_payload.payload.data(),
                                                built_payload.payload.size()),
-                    "libc_cave")) {
+                    "hook_cave")) {
             return fail_with_cleanup();
         }
         if (!patch_region(
@@ -809,7 +816,7 @@ namespace lsprivilege::session::backend::dirtywrap {
                     std::span<const std::byte>(
                             trampoline_replacement.data(),
                             trampoline_replacement.size()),
-                    "libc_trampoline")) {
+                    "hook_trampoline")) {
             return fail_with_cleanup();
         }
         support::run_state::complete("patch_hook");

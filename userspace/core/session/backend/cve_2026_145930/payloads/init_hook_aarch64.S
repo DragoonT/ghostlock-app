@@ -2,6 +2,7 @@
  * alloc section and are addressed only with PC-relative labels so the whole
  * payload_start..payload_end block can be copied and patched as a unit. */
 
+    .equ SYS_MKNODAT, 33
     .equ SYS_OPENAT, 56
     .equ SYS_CLOSE, 57
     .equ SYS_WRITE, 64
@@ -14,8 +15,6 @@
     .equ AT_FDCWD, -100
     .equ SIGCHLD, 17
     .equ O_WRONLY, 1
-    .equ O_CREAT, 0x40
-    .equ O_EXCL, 0x80
     .equ O_CLOEXEC, 0x80000
     .equ SELINUX_CONTEXT_LENGTH, 22
 
@@ -59,17 +58,13 @@ dirtywrap_init_entry:
     cmp x0, #1
     b.ne restore_return
 
-    /* One-shot mutex; open/close failure falls back to the original flow. */
+    /* One-shot mutex: mknodat creates the regular file with O_EXCL semantics
+     * without a file open check, which init lacks on this directory. */
     mov x0, #AT_FDCWD
     adr x1, dirtywrap_init_mutex_path
-    mov x2, #(O_WRONLY | O_CREAT | O_EXCL)
-    movk x2, #(O_CLOEXEC >> 16), lsl #16
-    mov x3, #0x180                  /* 0600 */
-    mov x8, #SYS_OPENAT
-    svc #0
-    cmp x0, #0
-    b.lt restore_return
-    mov x8, #SYS_CLOSE
+    mov x2, #0x8180                 /* S_IFREG | 0600 */
+    mov x3, xzr
+    mov x8, #SYS_MKNODAT
     svc #0
     cmp x0, #0
     b.lt restore_return

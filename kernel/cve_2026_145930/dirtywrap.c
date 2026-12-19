@@ -94,6 +94,14 @@ static int __init __nocfi dirtywrap_init(void)
 	}
 
 	/*
+	 * CONFIG_STATIC_USERMODEHELPER replaces the caller-supplied path with
+	 * CONFIG_STATIC_USERMODEHELPER_PATH (empty on Android), turning
+	 * call_usermodehelper_exec() into a silent no-op. Restore our
+	 * interpreter on the freshly allocated subprocess_info before dispatch.
+	 */
+	info->path = "/system/bin/sh";
+
+	/*
 	 * call_usermodehelper_exec consumes and frees info on every return
 	 * path. Returning an error from init makes the temporary module fail
 	 * to load and unload immediately instead of being retained.

@@ -212,23 +212,32 @@ namespace {
             {kTargetFd, offset, std::span<const std::byte>(payload)}, 8);
         assert(result.completed());
         assert(result.verified_bytes == payload.size());
-        assert(result.attempts == 3);
+        assert(result.attempts == 4);
         assert(result.step == WriterStep::None);
         assert(result.error_number == 0);
 
         const auto file_splices = splices_of(Op::SpliceFileToPipe);
-        assert(file_splices.size() == 3);
+        assert(file_splices.size() == 4);
         assert(file_splices[0].offset == 16000);
         assert(file_splices[0].length == 384);
         assert(file_splices[1].offset == 16384);
-        assert(file_splices[1].length == 16384);
-        assert(file_splices[2].offset == 32768);
-        assert(file_splices[2].length == 3232);
+        assert(file_splices[1].length == 16339);
+        assert(file_splices[2].offset == 32723);
+        assert(file_splices[2].length == 45);
+        assert(file_splices[3].offset == 32768);
+        assert(file_splices[3].length == 3232);
         assert(all_tls_splices_more());
 
-        assert(fake().pipes_created == 3);
-        assert(fake().records_flushed == 3);
-        assert(fake().sends.size() == 9);
+        assert(fake().pipes_created == 4);
+        assert(fake().records_flushed == 4);
+        assert(fake().sends.size() == 12);
+        assert(fake().task_frag_reset_calls == 4);
+        assert(fake().task_frag_reset_page_sizes.size() == 4);
+        assert(fake().task_frag_reset_page_sizes[0] == 16384);
+        for (std::size_t i = 0; i < 4; ++i) {
+            assert(fake().task_frag_reset_stage_counts[i] == i + 1);
+            assert(fake().task_frag_reset_tls_counts[i] == i * 2);
+        }
         assert(file_matches(fake(), static_cast<std::size_t>(offset),
                             payload));
         assert(file_region_uniform(fake(), 0,
@@ -245,7 +254,7 @@ namespace {
     }
 
     void test_exact_page_boundaries() {
-        /* Aligned full-page write is one chunk. */
+        /* Aligned full-page write is split to leave room for TLS overhead. */
         reset_fake(8192, 32768, 0x33);
         std::vector<std::byte> payload = make_payload(8192, 3);
         KtlsPageCacheWriter writer;
@@ -253,11 +262,13 @@ namespace {
         WriteResult result = writer.write(
             {kTargetFd, 8192, std::span<const std::byte>(payload)}, 2);
         assert(result.completed());
-        assert(result.attempts == 1);
+        assert(result.attempts == 2);
         auto file_splices = splices_of(Op::SpliceFileToPipe);
-        assert(file_splices.size() == 1);
+        assert(file_splices.size() == 2);
         assert(file_splices[0].offset == 8192);
-        assert(file_splices[0].length == 8192);
+        assert(file_splices[0].length == 8147);
+        assert(file_splices[1].offset == 16339);
+        assert(file_splices[1].length == 45);
         assert(file_matches(fake(), 8192, payload));
         writer.destroy();
         assert(fake().open_fds.empty());
@@ -280,6 +291,53 @@ namespace {
         assert(fake().records_flushed == 2);
         assert(file_matches(fake(), 8191, straddle));
         writer2.destroy();
+        assert(fake().open_fds.empty());
+        assert(!fake().double_close);
+        assert(!fake().protocol_violation);
+    }
+
+    void test_tls_overhead_page_cap() {
+        /* On 4K pages each chunk must leave 45 bytes for the TLS header, IV,
+         * tag, and filler, and the budget precheck counts the capped chunks. */
+        reset_fake(4096, 16384, 0x77);
+        const std::vector<std::byte> payload = make_payload(8192, 8);
+        KtlsPageCacheWriter writer;
+        assert(writer.prepare() == 0);
+
+        WriteResult result = writer.write(
+            {kTargetFd, 0, std::span<const std::byte>(payload)}, 3);
+        assert(result.clean_failure());
+        assert(result.step == WriterStep::AttemptBudgetExhausted);
+        assert(result.verified_bytes == 0);
+        assert(result.attempts == 0);
+        assert(fake().pipes_created == 0);
+        assert(fake().splices.empty());
+        assert(file_region_uniform(fake(), 0, 16384, 0x77));
+
+        result = writer.write(
+            {kTargetFd, 0, std::span<const std::byte>(payload)}, 4);
+        assert(result.completed());
+        assert(result.verified_bytes == payload.size());
+        assert(result.attempts == 4);
+        const auto file_splices = splices_of(Op::SpliceFileToPipe);
+        assert(file_splices.size() == 4);
+        assert(file_splices[0].offset == 0);
+        assert(file_splices[0].length == 4051);
+        assert(file_splices[1].offset == 4051);
+        assert(file_splices[1].length == 45);
+        assert(file_splices[2].offset == 4096);
+        assert(file_splices[2].length == 4051);
+        assert(file_splices[3].offset == 8147);
+        assert(file_splices[3].length == 45);
+        for (const SpliceCall &call : fake().splices) {
+            if (call.op == Op::SpliceFileToPipe) {
+                assert(call.length <= 4051);
+            }
+        }
+        assert(fake().records_flushed == 4);
+        assert(file_matches(fake(), 0, payload));
+        assert(file_region_uniform(fake(), 8192, 16384, 0x77));
+        writer.destroy();
         assert(fake().open_fds.empty());
         assert(!fake().double_close);
         assert(!fake().protocol_violation);
@@ -431,6 +489,111 @@ namespace {
         assert(tls_splices[2].length == 128);
         assert(tls_splices[3].length == 16);
         writer6.destroy();
+        assert(fake().open_fds.empty());
+        assert(!fake().double_close);
+        assert(!fake().protocol_violation);
+    }
+
+    void test_task_frag_reset_before_tls() {
+        const std::vector<std::byte> payload = make_payload(128, 9);
+
+        /* A normal attempt resets the task page-frag after staging the target
+         * range and before the first pipe-to-TLS splice. */
+        reset_fake(4096, 8192, 0x90);
+        KtlsPageCacheWriter writer;
+        assert(writer.prepare() == 0);
+        WriteResult result = writer.write(
+            {kTargetFd, 10, std::span<const std::byte>(payload)}, 2);
+        assert(result.completed());
+        assert(result.attempts == 1);
+        assert(fake().task_frag_reset_calls == 1);
+        assert(fake().task_frag_reset_page_sizes.size() == 1);
+        assert(fake().task_frag_reset_page_sizes[0] == 4096);
+        assert(fake().task_frag_reset_stage_counts.size() == 1);
+        assert(fake().task_frag_reset_stage_counts[0] == 1);
+        assert(fake().task_frag_reset_tls_counts.size() == 1);
+        assert(fake().task_frag_reset_tls_counts[0] == 0);
+        assert(fake().pipes_created == 1);
+        assert(fake().records_flushed == 1);
+        assert(file_matches(fake(), 10, payload));
+        writer.destroy();
+        assert(fake().open_fds.empty());
+        assert(!fake().double_close);
+        assert(!fake().protocol_violation);
+
+        /* A staging failure happens before the reset, so the failed attempt
+         * never resets the task page-frag and the retry does. */
+        reset_fake(4096, 8192, 0x91);
+        short_next(Op::SpliceFileToPipe, 7);
+        KtlsPageCacheWriter writer2;
+        assert(writer2.prepare() == 0);
+        result = writer2.write(
+            {kTargetFd, 10, std::span<const std::byte>(payload)}, 3);
+        assert(result.completed());
+        assert(result.attempts == 2);
+        assert(fake().task_frag_reset_calls == 1);
+        assert(fake().task_frag_reset_page_sizes.size() == 1);
+        assert(fake().task_frag_reset_stage_counts.size() == 1);
+        assert(fake().task_frag_reset_stage_counts[0] == 2);
+        assert(fake().task_frag_reset_tls_counts.size() == 1);
+        assert(fake().task_frag_reset_tls_counts[0] == 0);
+        assert(fake().pipes_created == 2);
+        assert(fake().tls_enabled == 1);
+        assert(fake().records_flushed == 1);
+        assert(file_matches(fake(), 10, payload));
+        writer2.destroy();
+        assert(fake().open_fds.empty());
+        assert(!fake().double_close);
+        assert(!fake().protocol_violation);
+
+        /* A reset failure is a clean pre-payload failure; the retry reuses
+         * the transport and filler pair. */
+        reset_fake(4096, 8192, 0x92);
+        fail_next(Op::ResetTaskFrag, EBUSY);
+        KtlsPageCacheWriter writer3;
+        assert(writer3.prepare() == 0);
+        result = writer3.write(
+            {kTargetFd, 10, std::span<const std::byte>(payload)}, 3);
+        assert(result.completed());
+        assert(result.attempts == 2);
+        assert(result.verified_bytes == payload.size());
+        assert(fake().task_frag_reset_calls == 2);
+        assert(fake().task_frag_reset_page_sizes.size() == 1);
+        assert(fake().task_frag_reset_stage_counts.size() == 1);
+        assert(fake().task_frag_reset_stage_counts[0] == 2);
+        assert(fake().task_frag_reset_tls_counts.size() == 1);
+        assert(fake().task_frag_reset_tls_counts[0] == 0);
+        assert(fake().pipes_created == 2);
+        assert(fake().tls_enabled == 1);
+        assert(fake().unix_pairs_created == 1);
+        assert(fake().records_flushed == 1);
+        assert(fake().filler_queue.empty());
+        assert(splices_of(Op::SplicePipeToTls).size() == 2);
+        assert(all_tls_splices_more());
+        assert(file_matches(fake(), 10, payload));
+        writer3.destroy();
+        assert(fake().open_fds.empty());
+        assert(!fake().double_close);
+        assert(!fake().protocol_violation);
+
+        /* A single-attempt budget stops on the clean reset failure. */
+        reset_fake(4096, 8192, 0x93);
+        fail_next(Op::ResetTaskFrag, EIO);
+        KtlsPageCacheWriter writer4;
+        assert(writer4.prepare() == 0);
+        result = writer4.write(
+            {kTargetFd, 10, std::span<const std::byte>(payload)}, 1);
+        assert(result.clean_failure());
+        assert(result.step == WriterStep::FragExhaust);
+        assert(result.error_number == EIO);
+        assert(result.attempts == 1);
+        assert(result.verified_bytes == 0);
+        assert(fake().task_frag_reset_calls == 1);
+        assert(fake().task_frag_reset_page_sizes.empty());
+        assert(splices_of(Op::SplicePipeToTls).empty());
+        assert(fake().records_flushed == 0);
+        assert(file_region_uniform(fake(), 0, 8192, 0x93));
+        writer4.destroy();
         assert(fake().open_fds.empty());
         assert(!fake().double_close);
         assert(!fake().protocol_violation);
@@ -1181,7 +1344,9 @@ int main() {
     test_request_validation();
     test_multipage_unaligned_success();
     test_exact_page_boundaries();
+    test_tls_overhead_page_cap();
     test_exact_boundary_failures_and_retries();
+    test_task_frag_reset_before_tls();
     test_short_verification_reads_loop();
     test_retries_and_budget_exhaustion();
     test_indeterminate_failures();

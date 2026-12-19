@@ -29,6 +29,13 @@ namespace lsprivilege::session::backend::dirtywrap::platform {
 
     [[nodiscard]] std::int32_t create_pipe(std::int32_t fds[2]) noexcept;
 
+    /* Consume enough of the task's shared socket page-frag cache through the
+     * AF_UNIX linear-splice path that the next kTLS page-frag refill starts
+     * on a fresh compound page at offset zero. page_size must be a power of
+     * two. Returns 0 on success or -1 on failure with errno set. */
+    [[nodiscard]] std::int32_t reset_task_page_frag(
+        std::uint64_t page_size) noexcept;
+
     void close_fd(std::int32_t fd) noexcept;
 
     [[nodiscard]] std::int64_t send_bytes(std::int32_t fd, const void *data,

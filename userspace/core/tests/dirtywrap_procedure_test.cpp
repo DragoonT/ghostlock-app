@@ -79,6 +79,14 @@ namespace {
             "/vendor/lib64/libstagefrighthw.so",
     };
 
+    constexpr std::array<DirtyWrapHookCandidate, 2>
+            kExpectedHookCandidates{{
+                    {"/system/lib64/libc++.so",
+                     "_ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryC1ERS3_"},
+                    {"/system/lib64/libbase.so",
+                     "_ZN7android4base10LogMessageD1Ev"},
+            }};
+
     using ProcedureRunFn = decltype(&DirtyWrapProcedure::run);
     static_assert(std::is_same_v<
                   ProcedureRunFn,
@@ -177,10 +185,8 @@ namespace {
         assert(kDirtyWrapHelperFilename == "dirtywrap-crash-dump-helper");
         assert(kDirtyWrapCrashDumpPath ==
                "/apex/com.android.runtime/bin/crash_dump64");
-        assert(kDirtyWrapLibcPath == "/system/lib64/libc++.so");
-        assert(kDirtyWrapHookSymbol ==
-               "_ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryC1ERS3_");
-        assert(kDirtyWrapInitMutexName == "init-once");
+        assert(kDirtyWrapInitMutexBasePath ==
+               "/data/misc/perfetto-traces");
         assert(kDirtyWrapHelperMaxBytes == 1024U * 1024U);
         assert(kDirtyWrapModuleMaxBytes == 64U * 1024U * 1024U);
         assert(kDirtyWrapTriggerParentWaitMs > 0);
@@ -191,6 +197,32 @@ namespace {
                                            kModulePathCapacity) ==
                    DirtyWrapPathError::Ok);
         }
+    }
+
+    void test_hook_candidate_order() {
+        static_assert(kDirtyWrapHookCandidates.size() ==
+                      kExpectedHookCandidates.size());
+        for (std::size_t index = 0;
+             index < kExpectedHookCandidates.size(); ++index) {
+            const DirtyWrapHookCandidate &expected =
+                    kExpectedHookCandidates[index];
+            const DirtyWrapHookCandidate &actual =
+                    kDirtyWrapHookCandidates[index];
+            assert(actual.path == expected.path);
+            assert(actual.symbol == expected.symbol);
+            assert(!actual.path.empty());
+            assert(!actual.symbol.empty());
+            assert(actual.path.find('\0') == std::string_view::npos);
+            assert(actual.symbol.find('\0') == std::string_view::npos);
+        }
+        assert(kDirtyWrapHookCandidates[0].path ==
+               "/system/lib64/libc++.so");
+        assert(kDirtyWrapHookCandidates[0].symbol ==
+               "_ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryC1ERS3_");
+        assert(kDirtyWrapHookCandidates[1].path ==
+               "/system/lib64/libbase.so");
+        assert(kDirtyWrapHookCandidates[1].symbol ==
+               "_ZN7android4base10LogMessageD1Ev");
     }
 
     void test_path_validation() {
@@ -347,6 +379,7 @@ int main() {
     test_malformed_and_unknown_releases();
     test_config_validation();
     test_fixed_constants();
+    test_hook_candidate_order();
     test_path_validation();
     test_artifact_paths();
     test_failure_outcome_classification();

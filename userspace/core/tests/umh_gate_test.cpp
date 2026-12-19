@@ -95,6 +95,10 @@ namespace {
         return out;
     }
 
+    std::string mutex_name(std::uint64_t token) {
+        return gate_name(token) + ".init-once";
+    }
+
     std::set<std::string> directory_entries(const fs::path &dir) {
         std::set<std::string> names;
         for (const auto &entry : fs::directory_iterator(dir)) {
@@ -142,6 +146,7 @@ namespace {
         assert(gate.go_path().empty());
         assert(gate.cancel_path().empty());
         assert(gate.dispatched_path().empty());
+        assert(gate.init_mutex_path().empty());
         assert(gate.wait_ready(0) == UmhGateError::NotSetup);
         assert(gate.wait_dispatched(0) == UmhGateError::NotSetup);
         assert(gate.signal_go() == UmhGateError::NotSetup);
@@ -152,7 +157,9 @@ namespace {
     void test_setup_tokens_and_stale_collision() {
         TempRoot root("collision");
         const fs::path home = root.path() / "home";
+        const fs::path mutex_base = root.path() / "mutex";
         fs::create_directories(home);
+        fs::create_directories(mutex_base);
 
         const std::string stale_name = gate_name(1);
         assert(stale_name == ".dirtywrap-gate-0000000000000001");
@@ -162,12 +169,15 @@ namespace {
         write_text(stale / "stale.txt", "keep-stale\n");
 
         const std::array<std::uint64_t, 2> tokens{1ULL, 0xabcdefULL};
-        auto gate_result = UmhGate::setup_with_tokens(home.string(), tokens);
+        auto gate_result = UmhGate::setup_with_tokens(
+                home.string(), mutex_base.string(), tokens);
         assert(gate_result.has_value());
         UmhGate &gate = *gate_result;
 
         const std::string expected_gate =
                 home.string() + "/" + gate_name(0xabcdefULL);
+        const std::string expected_mutex =
+                mutex_base.string() + "/" + mutex_name(0xabcdefULL);
         assert(gate.gate_dir() == expected_gate);
         assert(gate.setup_complete());
         assert(gate.forwarder_script_path() ==
@@ -176,49 +186,63 @@ namespace {
         assert(gate.go_path() == expected_gate + "/go");
         assert(gate.cancel_path() == expected_gate + "/cancel");
         assert(gate.dispatched_path() == expected_gate + "/dispatched");
+        assert(gate.init_mutex_path() == expected_mutex);
         assert(fs::exists(gate.forwarder_script_path()));
         assert(!fs::exists(gate.ready_path()));
         assert(!fs::exists(gate.go_path()));
         assert(!fs::exists(gate.cancel_path()));
         assert(!fs::exists(gate.dispatched_path()));
+        assert(!fs::exists(gate.init_mutex_path()));
         assert(read_text(gate.forwarder_script_path()) ==
                expected_forwarder_script());
 
         assert(read_text(stale / "forwarder.sh") == "stale-script\n");
         assert(read_text(stale / "stale.txt") == "keep-stale\n");
         assert(!fs::exists(stale / "go"));
+        write_text(gate.init_mutex_path(), "");
+        assert(fs::exists(gate.init_mutex_path()));
         assert(gate.cleanup() == UmhGateError::Ok);
         assert(!fs::exists(expected_gate));
+        assert(!fs::exists(expected_mutex));
         assert(fs::exists(stale / "forwarder.sh"));
         assert(read_text(stale / "stale.txt") == "keep-stale\n");
 
         const std::array<std::uint64_t, 1> second_token{2ULL};
         auto trailing = UmhGate::setup_with_tokens(
-                home.string() + "///", second_token);
+                home.string() + "///", mutex_base.string() + "///",
+                second_token);
         assert(trailing.has_value());
         assert(trailing->gate_dir() ==
                home.string() + "/" + gate_name(2));
+        assert(trailing->init_mutex_path() ==
+               mutex_base.string() + "/" + mutex_name(2));
+        write_text(trailing->init_mutex_path(), "");
         assert(trailing->cleanup() == UmhGateError::Ok);
         assert(!fs::exists(home / gate_name(2)));
+        assert(!fs::exists(trailing->init_mutex_path()));
     }
 
     void test_setup_exhaustion_and_attempt_cap() {
         TempRoot root("exhaust");
         const fs::path home = root.path() / "home";
+        const fs::path mutex_base = root.path() / "mutex";
         fs::create_directories(home);
+        fs::create_directories(mutex_base);
 
         const fs::path stale = home / gate_name(3);
         fs::create_directory(stale);
         write_text(stale / "sentinel.txt", "stale-keep\n");
 
         const std::array<std::uint64_t, 1> colliding{3ULL};
-        auto exhausted = UmhGate::setup_with_tokens(home.string(), colliding);
+        auto exhausted = UmhGate::setup_with_tokens(
+                home.string(), mutex_base.string(), colliding);
         assert(!exhausted.has_value());
         assert(exhausted.error() == UmhGateError::SetupTokenExhausted);
         assert(read_text(stale / "sentinel.txt") == "stale-keep\n");
 
         auto empty = UmhGate::setup_with_tokens(
-                home.string(), std::span<const std::uint64_t>{});
+                home.string(), mutex_base.string(),
+                std::span<const std::uint64_t>{});
         assert(!empty.has_value());
         assert(empty.error() == UmhGateError::SetupTokenExhausted);
 
@@ -232,7 +256,8 @@ namespace {
             write_text(occupied / "stale.txt", "occupied\n");
         }
         many.push_back(9999ULL);
-        auto capped = UmhGate::setup_with_tokens(home.string(), many);
+        auto capped = UmhGate::setup_with_tokens(
+                home.string(), mutex_base.string(), many);
         assert(!capped.has_value());
         assert(capped.error() == UmhGateError::SetupTokenExhausted);
         assert(!fs::exists(home / gate_name(9999ULL)));
@@ -241,10 +266,13 @@ namespace {
     void test_script_contents_and_modes() {
         TempRoot root("script");
         const fs::path home = root.path() / "home";
+        const fs::path mutex_base = root.path() / "mutex";
         fs::create_directories(home);
+        fs::create_directories(mutex_base);
 
         const std::array<std::uint64_t, 1> tokens{5ULL};
-        auto gate_result = UmhGate::setup_with_tokens(home.string(), tokens);
+        auto gate_result = UmhGate::setup_with_tokens(
+                home.string(), mutex_base.string(), tokens);
         assert(gate_result.has_value());
         UmhGate &gate = *gate_result;
 
@@ -316,10 +344,13 @@ namespace {
     void test_wait_ready_timeout_and_success() {
         TempRoot root("wait");
         const fs::path home = root.path() / "home";
+        const fs::path mutex_base = root.path() / "mutex";
         fs::create_directories(home);
+        fs::create_directories(mutex_base);
 
         const std::array<std::uint64_t, 1> tokens{6ULL};
-        auto gate_result = UmhGate::setup_with_tokens(home.string(), tokens);
+        auto gate_result = UmhGate::setup_with_tokens(
+                home.string(), mutex_base.string(), tokens);
         assert(gate_result.has_value());
         UmhGate &gate = *gate_result;
 
@@ -341,10 +372,13 @@ namespace {
     void test_wait_dispatched_timeout_and_success() {
         TempRoot root("wait-dispatched");
         const fs::path home = root.path() / "home";
+        const fs::path mutex_base = root.path() / "mutex";
         fs::create_directories(home);
+        fs::create_directories(mutex_base);
 
         const std::array<std::uint64_t, 1> tokens{11ULL};
-        auto gate_result = UmhGate::setup_with_tokens(home.string(), tokens);
+        auto gate_result = UmhGate::setup_with_tokens(
+                home.string(), mutex_base.string(), tokens);
         assert(gate_result.has_value());
         UmhGate &gate = *gate_result;
 
@@ -369,10 +403,13 @@ namespace {
     void test_signal_go_idempotent() {
         TempRoot root("go");
         const fs::path home = root.path() / "home";
+        const fs::path mutex_base = root.path() / "mutex";
         fs::create_directories(home);
+        fs::create_directories(mutex_base);
 
         const std::array<std::uint64_t, 1> tokens{7ULL};
-        auto gate_result = UmhGate::setup_with_tokens(home.string(), tokens);
+        auto gate_result = UmhGate::setup_with_tokens(
+                home.string(), mutex_base.string(), tokens);
         assert(gate_result.has_value());
         UmhGate &gate = *gate_result;
         const fs::path gate_dir(gate.gate_dir());
@@ -392,10 +429,13 @@ namespace {
     void test_cancel_before_go_releases_without_root_execution() {
         TempRoot root("cancel");
         const fs::path home = root.path() / "home";
+        const fs::path mutex_base = root.path() / "mutex";
         fs::create_directories(home);
+        fs::create_directories(mutex_base);
 
         const std::array<std::uint64_t, 1> tokens{8ULL};
-        auto gate_result = UmhGate::setup_with_tokens(home.string(), tokens);
+        auto gate_result = UmhGate::setup_with_tokens(
+                home.string(), mutex_base.string(), tokens);
         assert(gate_result.has_value());
         UmhGate &gate = *gate_result;
         const fs::path gate_dir(gate.gate_dir());
@@ -418,21 +458,27 @@ namespace {
     void test_cleanup_scope_idempotence_and_destructor() {
         TempRoot root("cleanup");
         const fs::path home = root.path() / "home";
+        const fs::path mutex_base = root.path() / "mutex";
         fs::create_directories(home);
+        fs::create_directories(mutex_base);
         write_text(home / "sentinel.txt", "keep-sentinel\n");
         write_text(home / "sibling.txt", "keep-sibling\n");
+        write_text(mutex_base / "sentinel.txt", "keep-mutex-sentinel\n");
 
         const std::array<std::uint64_t, 1> tokens{9ULL};
-        auto gate_result = UmhGate::setup_with_tokens(home.string(), tokens);
+        auto gate_result = UmhGate::setup_with_tokens(
+                home.string(), mutex_base.string(), tokens);
         assert(gate_result.has_value());
         UmhGate &gate = *gate_result;
         const fs::path gate_dir(gate.gate_dir());
+        const fs::path mutex_path(gate.init_mutex_path());
 
         write_text(gate_dir / "ready", "");
         assert(gate.signal_go() == UmhGateError::Ok);
         assert(gate.cancel() == UmhGateError::Ok);
         write_text(gate_dir / "dispatched", "");
         write_text(gate_dir / "foreign.txt", "foreign-keep\n");
+        write_text(mutex_path, "");
 
         assert(gate.cleanup() == UmhGateError::CleanupFailed);
         assert(fs::exists(gate_dir));
@@ -442,44 +488,61 @@ namespace {
         assert(!fs::exists(gate_dir / "cancel"));
         assert(!fs::exists(gate_dir / "dispatched"));
         assert(!fs::exists(gate_dir / "forwarder.sh"));
+        assert(!fs::exists(mutex_path));
         assert(read_text(home / "sentinel.txt") == "keep-sentinel\n");
         assert(read_text(home / "sibling.txt") == "keep-sibling\n");
+        assert(read_text(mutex_base / "sentinel.txt") ==
+               "keep-mutex-sentinel\n");
 
         fs::remove(gate_dir / "foreign.txt");
         assert(gate.cleanup() == UmhGateError::Ok);
         assert(!fs::exists(gate_dir));
+        assert(!fs::exists(mutex_path));
         assert(gate.cleanup() == UmhGateError::Ok);
         assert(read_text(home / "sentinel.txt") == "keep-sentinel\n");
         assert(read_text(home / "sibling.txt") == "keep-sibling\n");
+        assert(read_text(mutex_base / "sentinel.txt") ==
+               "keep-mutex-sentinel\n");
 
         std::string retained_gate_dir;
+        std::string retained_mutex_path;
         {
             const std::array<std::uint64_t, 1> retained_tokens{10ULL};
-            auto retained = UmhGate::setup_with_tokens(home.string(),
-                                                       retained_tokens);
+            auto retained = UmhGate::setup_with_tokens(
+                    home.string(), mutex_base.string(), retained_tokens);
             assert(retained.has_value());
             retained_gate_dir = retained->gate_dir();
+            retained_mutex_path = retained->init_mutex_path();
+            write_text(retained_mutex_path, "");
             assert(retained->signal_go() == UmhGateError::Ok);
         }
         assert(fs::exists(retained_gate_dir));
         assert(fs::exists(fs::path(retained_gate_dir) / "forwarder.sh"));
         assert(fs::exists(fs::path(retained_gate_dir) / "go"));
+        assert(fs::exists(retained_mutex_path));
         assert(read_text(home / "sentinel.txt") == "keep-sentinel\n");
 
         std::error_code ec;
         fs::remove_all(retained_gate_dir, ec);
         assert(!ec);
+        fs::remove(retained_mutex_path, ec);
+        assert(!ec);
         assert(read_text(home / "sentinel.txt") == "keep-sentinel\n");
         assert(read_text(home / "sibling.txt") == "keep-sibling\n");
+        assert(read_text(mutex_base / "sentinel.txt") ==
+               "keep-mutex-sentinel\n");
     }
 
     void test_path_length_and_invalid_home() {
         TempRoot root("paths");
         const fs::path home = root.path() / "home";
+        const fs::path mutex_base = root.path() / "mutex";
         fs::create_directories(home);
+        fs::create_directories(mutex_base);
         const std::array<std::uint64_t, 1> tokens{0x11ULL};
 
-        auto empty_home = UmhGate::setup_with_tokens("", tokens);
+        auto empty_home =
+                UmhGate::setup_with_tokens("", mutex_base.string(), tokens);
         assert(!empty_home.has_value());
         assert(empty_home.error() == UmhGateError::InvalidHome);
 
@@ -487,15 +550,33 @@ namespace {
         with_nul.push_back('\0');
         with_nul += "tail";
         const std::string_view nul_view(with_nul.data(), with_nul.size());
-        auto nul_home = UmhGate::setup_with_tokens(nul_view, tokens);
+        auto nul_home =
+                UmhGate::setup_with_tokens(nul_view, mutex_base.string(),
+                                           tokens);
         assert(!nul_home.has_value());
         assert(nul_home.error() == UmhGateError::InvalidHome);
+
+        auto empty_mutex =
+                UmhGate::setup_with_tokens(home.string(), "", tokens);
+        assert(!empty_mutex.has_value());
+        assert(empty_mutex.error() == UmhGateError::InvalidMutexBase);
+
+        std::string nul_mutex = mutex_base.string();
+        nul_mutex.push_back('\0');
+        nul_mutex += "tail";
+        const std::string_view nul_mutex_view(nul_mutex.data(),
+                                              nul_mutex.size());
+        auto bad_mutex = UmhGate::setup_with_tokens(
+                home.string(), nul_mutex_view, tokens);
+        assert(!bad_mutex.has_value());
+        assert(bad_mutex.error() == UmhGateError::InvalidMutexBase);
 
         const auto before = directory_entries(root.path());
         std::string home_210 = root.path().string();
         while (home_210.size() < 210) home_210.push_back('a');
         assert(home_210.size() == 210);
-        auto too_long = UmhGate::setup_with_tokens(home_210, tokens);
+        auto too_long = UmhGate::setup_with_tokens(
+                home_210, mutex_base.string(), tokens);
         assert(!too_long.has_value());
         assert(too_long.error() == UmhGateError::PathTooLong);
         assert(directory_entries(root.path()) == before);
@@ -503,7 +584,8 @@ namespace {
         std::string home_209 = root.path().string();
         while (home_209.size() < 209) home_209.push_back('a');
         assert(home_209.size() == 209);
-        auto boundary = UmhGate::setup_with_tokens(home_209, tokens);
+        auto boundary = UmhGate::setup_with_tokens(
+                home_209, mutex_base.string(), tokens);
         assert(!boundary.has_value());
         assert(boundary.error() == UmhGateError::SetupDirectoryFailed);
         assert(directory_entries(root.path()) == before);
@@ -512,23 +594,34 @@ namespace {
     void test_production_setup_random_tokens() {
         TempRoot root("random");
         const fs::path home = root.path() / "home";
+        const fs::path mutex_base = root.path() / "mutex";
         fs::create_directories(home);
+        fs::create_directories(mutex_base);
 
-        auto first = UmhGate::setup(home.string());
-        auto second = UmhGate::setup(home.string());
+        auto first = UmhGate::setup(home.string(), mutex_base.string());
+        auto second = UmhGate::setup(home.string(), mutex_base.string());
         assert(first.has_value());
         assert(second.has_value());
         assert(first->gate_dir() != second->gate_dir());
+        assert(first->init_mutex_path() != second->init_mutex_path());
+        assert(fs::path(first->init_mutex_path()).parent_path() ==
+               mutex_base);
+        assert(fs::path(second->init_mutex_path()).parent_path() ==
+               mutex_base);
         assert(fs::exists(first->gate_dir()));
         assert(fs::exists(second->gate_dir()));
         assert(read_text(first->forwarder_script_path()) ==
                expected_forwarder_script());
         assert(read_text(second->forwarder_script_path()) ==
                expected_forwarder_script());
+        write_text(first->init_mutex_path(), "");
+        write_text(second->init_mutex_path(), "");
         assert(first->cleanup() == UmhGateError::Ok);
         assert(second->cleanup() == UmhGateError::Ok);
         assert(!fs::exists(first->gate_dir()));
         assert(!fs::exists(second->gate_dir()));
+        assert(!fs::exists(first->init_mutex_path()));
+        assert(!fs::exists(second->init_mutex_path()));
     }
 } // namespace
 

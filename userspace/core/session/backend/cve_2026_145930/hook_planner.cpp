@@ -317,4 +317,27 @@ namespace lsprivilege::session::backend::dirtywrap {
         }
         return plan;
     }
+
+    bool hook_plan_fits_image(const elf::Elf64Image &image,
+                              const HookPlacementPlan &plan,
+                              std::uint64_t payload_length) noexcept {
+        if (payload_length < kInstructionLength) return false;
+        const std::uint64_t image_size =
+                static_cast<std::uint64_t>(image.bytes().size());
+        if (plan.code_cave.length < payload_length) return false;
+        if (plan.code_cave.file_offset > image_size ||
+            payload_length > image_size - plan.code_cave.file_offset) {
+            return false;
+        }
+        if (plan.trampoline_file_offset > image_size ||
+            kHookBlockSize >
+                    image_size - plan.trampoline_file_offset) {
+            return false;
+        }
+        if (static_cast<std::uint64_t>(plan.in_block_position) >
+            kHookBlockSize - kInstructionLength) {
+            return false;
+        }
+        return true;
+    }
 } // namespace lsprivilege::session::backend::dirtywrap

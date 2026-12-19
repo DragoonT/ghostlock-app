@@ -48,6 +48,8 @@ namespace lsprivilege::session::backend::dirtywrap {
                 "exec /system/bin/sh \"$ROOT_SCRIPT\"\n";
 
         constexpr std::size_t kTokenHexLength = 16;
+        constexpr char kGateNamePrefix[] = ".dirtywrap-gate-";
+        constexpr char kInitMutexSuffix[] = ".init-once";
 
         enum class ExistsResult : std::uint8_t {
             Yes = 0,
@@ -195,7 +197,8 @@ namespace lsprivilege::session::backend::dirtywrap {
     } // namespace
 
     std::expected<UmhGate, UmhGateError> UmhGate::setup(
-        std::string_view runtime_home) {
+        std::string_view runtime_home,
+        std::string_view init_mutex_base) {
         std::random_device device;
         std::uint64_t seed =
                 (static_cast<std::uint64_t>(device()) << 32U) ^
@@ -207,15 +210,20 @@ namespace lsprivilege::session::backend::dirtywrap {
         for (std::uint64_t &token : tokens) {
             token = generator();
         }
-        return setup_with_tokens(runtime_home, tokens);
+        return setup_with_tokens(runtime_home, init_mutex_base, tokens);
     }
 
     std::expected<UmhGate, UmhGateError> UmhGate::setup_with_tokens(
         std::string_view runtime_home,
+        std::string_view init_mutex_base,
         std::span<const std::uint64_t> tokens) {
         if (runtime_home.empty() ||
             runtime_home.find('\0') != std::string_view::npos) {
             return std::unexpected(UmhGateError::InvalidHome);
+        }
+        if (init_mutex_base.empty() ||
+            init_mutex_base.find('\0') != std::string_view::npos) {
+            return std::unexpected(UmhGateError::InvalidMutexBase);
         }
         std::string home(runtime_home);
         while (home.size() > 1 && home.back() == '/') {
@@ -223,7 +231,12 @@ namespace lsprivilege::session::backend::dirtywrap {
         }
         std::string prefix = std::move(home);
         if (prefix.back() != '/') prefix.push_back('/');
-        prefix += ".dirtywrap-gate-";
+        prefix.append(kGateNamePrefix, sizeof(kGateNamePrefix) - 1);
+        std::string mutex_base(init_mutex_base);
+        while (mutex_base.size() > 1 && mutex_base.back() == '/') {
+            mutex_base.pop_back();
+        }
+        if (mutex_base.back() != '/') mutex_base.push_back('/');
 
         const std::string probe_dir =
                 prefix + std::string(kTokenHexLength, '0');
@@ -239,7 +252,8 @@ namespace lsprivilege::session::backend::dirtywrap {
         const std::size_t attempts =
                 std::min(tokens.size(), kUmhGateMaxSetupAttempts);
         for (std::size_t attempt = 0; attempt < attempts; ++attempt) {
-            std::string gate_dir = prefix + format_token(tokens[attempt]);
+            const std::string token_hex = format_token(tokens[attempt]);
+            std::string gate_dir = prefix + token_hex;
             if (!create_directory_exclusive(gate_dir)) {
                 if (errno == EEXIST) continue;
                 return std::unexpected(UmhGateError::SetupDirectoryFailed);
@@ -251,6 +265,10 @@ namespace lsprivilege::session::backend::dirtywrap {
                 (void) remove_directory(gate_dir);
                 return std::unexpected(script_status);
             }
+            std::string mutex_path = mutex_base;
+            mutex_path.append(kGateNamePrefix, sizeof(kGateNamePrefix) - 1);
+            mutex_path += token_hex;
+            mutex_path.append(kInitMutexSuffix, sizeof(kInitMutexSuffix) - 1);
             UmhGate gate;
             gate.gate_dir_ = std::move(gate_dir);
             gate.forwarder_script_path_ = std::move(script_path);
@@ -258,6 +276,7 @@ namespace lsprivilege::session::backend::dirtywrap {
             gate.go_path_ = gate.gate_dir_ + "/go";
             gate.cancel_path_ = gate.gate_dir_ + "/cancel";
             gate.dispatched_path_ = gate.gate_dir_ + "/dispatched";
+            gate.init_mutex_path_ = std::move(mutex_path);
             return gate;
         }
         return std::unexpected(UmhGateError::SetupTokenExhausted);
@@ -311,9 +330,10 @@ namespace lsprivilege::session::backend::dirtywrap {
     UmhGateError UmhGate::cleanup() const noexcept {
         if (!setup_complete()) return UmhGateError::NotSetup;
         bool ok = true;
-        const std::array<const std::string *, 5> files{
+        const std::array<const std::string *, 6> files{
                 &ready_path_, &go_path_, &cancel_path_,
-                &dispatched_path_, &forwarder_script_path_};
+                &dispatched_path_, &forwarder_script_path_,
+                &init_mutex_path_};
         for (const std::string *path : files) {
             if (remove_file(*path)) continue;
             if (errno != ENOENT) ok = false;

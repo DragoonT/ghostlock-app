@@ -113,6 +113,24 @@ namespace lsprivilege::session::backend::dirtywrap::platform {
         return 0;
     }
 
+    std::int32_t reset_task_page_frag(std::uint64_t page_size) noexcept {
+        FakePlatform &f = fake();
+        ++f.task_frag_reset_calls;
+        const Override value = take_override(Op::ResetTaskFrag);
+        if (scripted_failure(value)) return -1;
+        if (page_size == 0 || (page_size & (page_size - 1)) != 0) {
+            f.protocol_violation = true;
+            errno = EINVAL;
+            return -1;
+        }
+        f.task_frag_reset_page_sizes.push_back(page_size);
+        f.task_frag_reset_stage_counts.push_back(
+                splices_of(Op::SpliceFileToPipe).size());
+        f.task_frag_reset_tls_counts.push_back(
+                splices_of(Op::SplicePipeToTls).size());
+        return 0;
+    }
+
     void close_fd(std::int32_t fd) noexcept {
         FakePlatform &f = fake();
         if (fd < 0) return;

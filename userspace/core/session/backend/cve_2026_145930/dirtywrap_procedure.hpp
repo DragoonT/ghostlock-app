@@ -42,16 +42,26 @@ namespace lsprivilege::session::backend::dirtywrap {
     }};
     inline constexpr std::string_view kDirtyWrapCrashDumpPath =
             "/apex/com.android.runtime/bin/crash_dump64";
-    inline constexpr std::string_view kDirtyWrapLibcPath =
-            "/system/lib64/libc++.so";
-    inline constexpr std::string_view kDirtyWrapHookSymbol =
-            "_ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryC1ERS3_";
+    struct DirtyWrapHookCandidate final {
+        std::string_view path;
+        std::string_view symbol;
+    };
+    inline constexpr std::array<DirtyWrapHookCandidate, 2>
+            kDirtyWrapHookCandidates{{
+                    {"/system/lib64/libc++.so",
+                     "_ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryC1ERS3_"},
+                    {"/system/lib64/libbase.so",
+                     "_ZN7android4base10LogMessageD1Ev"},
+            }};
     inline constexpr std::array<std::string_view, 3> kDirtyWrapVendorTargets{
             "/vendor/lib64/libstagefright_aidl_bufferpool2.so",
             "/vendor/lib64/libbinderdebug.so",
             "/vendor/lib64/libstagefrighthw.so",
     };
-    inline constexpr std::string_view kDirtyWrapInitMutexName = "init-once";
+    /* init creates the once-mutex directly under perfetto-traces: init has
+     * add_name/create there and shell can unlink the file under enforcing. */
+    inline constexpr std::string_view kDirtyWrapInitMutexBasePath =
+            "/data/misc/perfetto-traces";
     inline constexpr std::size_t kDirtyWrapHelperMaxBytes =
             std::size_t{1024} * 1024;
     inline constexpr std::size_t kDirtyWrapModuleMaxBytes =
