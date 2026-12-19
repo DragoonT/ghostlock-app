@@ -2,19 +2,30 @@
 
 [中文](README_ZH.md)
 
-LSPrivilege is a modular Android kernel privilege-escalation app for gaining temporary root on supported kernels and loading root managers such as KernelSU or APatch. It is designed to support multiple exploit backends rather than targeting a single vulnerability (currently shipping CVE-2026-43499, with additional backends planned).
+LSPrivilege is a modular Android kernel privilege-escalation app for gaining temporary root on supported kernels and loading root managers such as KernelSU or APatch. It supports multiple exploit backends and currently ships CVE-2026-43499 and a clean-room CVE-2026-145930/DirtyWrap backend.
+
+## Backends
+
+| Backend | Matching | Notes |
+|---|---|---|
+| CVE-2026-43499 | Exact `uname -r` offset profile | PI-futex race routes; verified kernels are listed in [supported devices](docs/kernel_profiles/SUPPORTED_DEVICES.md). |
+| CVE-2026-145930 / DirtyWrap | Single experimental `dirtywrap-default` V2 strategy with per-KMI `SUBLEVEL` ranges | Clean-room implementation with automatic KMI-to-DDK module selection. A range match is only a probe candidate, not proof of support. |
+
+The [supported devices](docs/kernel_profiles/SUPPORTED_DEVICES.md) list covers CVE-2026-43499 only; CVE-2026-43499 requires an exact `uname -r` match.
+
+DirtyWrap is experimental and has not been cold-device verified. A KMI/`SUBLEVEL` range match only makes the strategy a probe candidate: clean preflight rejections or clean failures fall through to the next candidate, while dirty or unknown failures stop the probe chain. After a dirty failure, further runs are blocked until the device reboots.
+
+DirtyWrap prerequisites: aarch64; vulnerable, unpatched kTLS with `CONFIG_TLS` available (`tls` loaded if modular); `CONFIG_KPROBES`; `CONFIG_SECURITY_SELINUX_DEVELOP`; loadable temporary module (module signatures not forced, `CONFIG_RANDSTRUCT_NONE`); required `crash_dump` and `init -> vendor_modprobe` SELinux policy; enabled system log buffer.
 
 ## Use the app
 
 1. Install a root manager APK from [KernelSU](https://github.com/tiann/KernelSU), [SukiSU Ultra](https://github.com/SukiSU-Ultra/SukiSU-Ultra), [BakaSU/ReSukiSU](https://github.com/Baka-SU/BakaSU), [KowSU](https://github.com/KOWX712/KernelSU), or [APatch](https://github.com/bmax121/APatch).
 2. Install the LSPrivilege APK and open it.
-3. Check that your kernel is supported, then tap **Run**.
-
-Support requires an exact `uname -r` match. Check the [supported devices](docs/kernel_profiles/SUPPORTED_DEVICES.md) for your kernel build.
+3. Check the [backend requirements](#backends) for your kernel, then tap **Run**.
 
 If Shizuku is enabled, start it with ADB before running LSPrivilege. Tap LSPrivilege's status card to grant access.
 
-Any root manager that ships `libksud.so` or `libapd.so` provides `ksud`/`apd` for module loading. The built-in list (KernelSU, SukiSU Ultra, ReSukiSU, BakaSU, KowSU, APatch) is auto-detected, and other managers can be picked in **Settings → Root manager**. Without `ksud`/`apd`, W1/W2 still grant uid 0 but no module is loaded.
+Any root manager that ships `libksud.so` or `libapd.so` provides `ksud`/`apd` for module loading. The built-in list (KernelSU, SukiSU Ultra, ReSukiSU, BakaSU, KowSU, APatch) is auto-detected, and other managers can be picked in **Settings → Root manager**. Without `ksud`/`apd`, escalation may still succeed, but no root-manager module is loaded regardless of backend.
 
 ## Add a kernel profile
 
@@ -43,6 +54,19 @@ adb push "build/kernel-profiles/<release>.bin" /data/local/tmp/profile.bin
 adb shell chmod 755 /data/local/tmp/lsprivilege
 adb shell /data/local/tmp/lsprivilege --load-prebuilt-profile /data/local/tmp/profile.bin
 ```
+
+</details>
+
+<details>
+<summary>Build DirtyWrap kernel modules</summary>
+
+Requires Docker and local DDK images. `python3 build.py kernel` builds all backends and KMIs; `--module cve_2026_145930` selects one backend (all its KMIs), `--kmi android16-6.12` selects one KMI, and both together select one target.
+
+```sh
+python3 build.py kernel --module cve_2026_145930 --kmi android16-6.12
+```
+
+Local DDK images are auto-matched by the `io.ddk.kernel.src` label, requiring exactly one match per KMI; images are never pulled automatically. Outputs stay under `build/dirtywrap/`. `python3 build.py apk` packages modules already built there and does not invoke kernel module builds.
 
 </details>
 
@@ -76,3 +100,8 @@ Based on:
 - [NebuSec/CyberMeowfia](https://github.com/NebuSec/CyberMeowfia)
 - [JoinChang/ghostlock-oneplus](https://github.com/JoinChang/ghostlock-oneplus)
 - [x-spy/CVE-2026-43499-popsicle](https://github.com/x-spy/CVE-2026-43499-popsicle)
+
+DirtyWrap backend credit:
+
+- DirtyWrap research: [agus.red/DirtyWrap](https://agus.red/DirtyWrap) (Juan Agustin Niccolini / @agusnicco).
+- This repository's DirtyWrap backend is an independent clean-room implementation; see [NOTICE](NOTICE) for provenance. No upstream DirtyWrap source code or prebuilt artifacts are vendored.
