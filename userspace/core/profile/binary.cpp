@@ -188,6 +188,11 @@ namespace lsprivilege::binary_profile {
             OPT("lock_offset", geometry.mcast_lock_offset),
         };
 
+        constexpr Field kDirtyWrapFields[] = {
+            PLAIN("trigger_timeout_ms", dirtywrap.trigger_timeout_ms),
+            PLAIN("helper_timeout_ms", dirtywrap.helper_timeout_ms),
+        };
+
         struct Section {
             std::string_view name;
             const Field *fields;
@@ -209,6 +214,8 @@ namespace lsprivilege::binary_profile {
             {"route.tcp_zerocopy", kRouteTcp, std::size(kRouteTcp)},
             {"route.select_stack", kRouteSelect, std::size(kRouteSelect)},
             {"route.multicast_waiter", kRouteMulticast, std::size(kRouteMulticast)},
+            {"backend.cve_2026_145930", kDirtyWrapFields,
+             std::size(kDirtyWrapFields)},
         };
 #undef PLAIN
 #undef OPT
@@ -226,6 +233,13 @@ namespace lsprivilege::binary_profile {
                 default:
                     return {};
             }
+        }
+
+        std::string_view backend_section_name(uint16_t backend) {
+            if (backend == kBackendCve2026145930) {
+                return "backend.cve_2026_145930";
+            }
+            return {};
         }
 
         uint64_t read_le(const uint8_t *bytes, size_t width) {
@@ -274,10 +288,14 @@ namespace lsprivilege::binary_profile {
             out->uname_r = release_buf;
             out->route = static_cast<uint8_t>(middleware & 0xff);
             /* The route is profile-controlled: an unresolved or unknown route
-             * is rejected instead of being inferred. */
-            if (out->route != profile::kRouteTcpZerocopy &&
-                out->route != profile::kRouteSelectStack &&
-                out->route != profile::kRouteMulticastWaiter) {
+             * is rejected instead of being inferred. DirtyWrap has no PI
+             * middleware and requires route 0; the other known backends keep
+             * requiring one of the three real routes. */
+            if (backend == kBackendCve2026145930) {
+                if (out->route != profile::kRouteAuto) return -1;
+            } else if (out->route != profile::kRouteTcpZerocopy &&
+                       out->route != profile::kRouteSelectStack &&
+                       out->route != profile::kRouteMulticastWaiter) {
                 return -1;
             }
 
@@ -295,10 +313,13 @@ namespace lsprivilege::binary_profile {
                 const size_t entries = static_cast<size_t>(read_le(p, 4));
                 p += 4;
                 const Section *section = nullptr;
-                /* A route section only applies to the document's own route;
-                 * other-route sections are ignored (never silently merged). */
-                if (!name.starts_with("route.") ||
-                    name == route_section_name(out->route)) {
+                /* A route/backend section only applies to the document's own
+                 * route/backend; foreign sections are ignored (never silently
+                 * merged). */
+                if ((!name.starts_with("route.") ||
+                     name == route_section_name(out->route)) &&
+                    (!name.starts_with("backend.") ||
+                     name == backend_section_name(backend))) {
                     for (const Section &candidate: kSections) {
                         if (candidate.name == name) {
                             section = &candidate;
@@ -349,6 +370,12 @@ namespace lsprivilege::binary_profile {
             /* Only the active route's section is written. */
             if (section.name.starts_with("route.") &&
                 section.name != route_section_name(in->route)) {
+                continue;
+            }
+            /* The transport header stays hardcoded to cve_2026_43499 here, so
+             * backend-private sections must not leak into old documents. */
+            if (section.name.starts_with("backend.") &&
+                section.name != backend_section_name(kBackendCve202643499)) {
                 continue;
             }
             const size_t n = present_count(section, *in);

@@ -115,6 +115,10 @@ int main(int argc, char **argv) {
             case runtime::RunCode::Rejected:
                 pr_error("orchestrator rejected the component selection\n");
                 throw FatalError{};
+            case runtime::RunCode::CleanSkip:
+                return 6;
+            case runtime::RunCode::CleanFailure:
+                return 7;
             case runtime::RunCode::Failed:
                 return 1;
             case runtime::RunCode::Completed:

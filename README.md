@@ -36,7 +36,7 @@ See the [MediaTek guide](docs/kernel_profiles/MEDIATEK.md) for image-based addre
 Requires the Android NDK, `make`, Gradle, and ADB. An adb shell run skips the app's seccomp bypass stage.
 
 ```sh
-python3 build.py native
+python3 build.py userspace
 python3 build.py profiles
 adb push build/native/lsprivilege /data/local/tmp/lsprivilege
 adb push "build/kernel-profiles/<release>.bin" /data/local/tmp/profile.bin

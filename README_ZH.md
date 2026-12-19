@@ -36,7 +36,7 @@ LSPrivilege 是一款面向 Android 的模块化内核临时提权工具，用�
 需要 Android NDK、`make`、Gradle 和 ADB。通过 adb shell 运行时会跳过 App 的 seccomp 绕过阶段。
 
 ```sh
-python3 build.py native
+python3 build.py userspace
 python3 build.py profiles
 adb push build/native/lsprivilege /data/local/tmp/lsprivilege
 adb push "build/kernel-profiles/<release>.bin" /data/local/tmp/profile.bin

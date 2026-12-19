@@ -510,6 +510,9 @@ namespace lsprivilege::session::backend {
                 return StageResult::Failed;
             case StageResult::Done:
                 return StageResult::Done;
+            case StageResult::CleanSkip:
+            case StageResult::CleanFailure:
+                return StageResult::Failed;
             case StageResult::Continue:
                 break;
         }
@@ -518,6 +521,9 @@ namespace lsprivilege::session::backend {
                 return StageResult::Failed;
             case StageResult::Done:
                 return StageResult::Done;
+            case StageResult::CleanSkip:
+            case StageResult::CleanFailure:
+                return StageResult::Failed;
             case StageResult::Continue:
                 break;
         }
