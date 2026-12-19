@@ -23,6 +23,23 @@ enum class StrategySource(val sortRank: Int) {
     BUILTIN_GENERIC(10),
 }
 
+/**
+ * Prerequisites a schema v2 strategy declares in its top-level `requires`
+ * list. Each token maps to one bit reported by the one-time startup
+ * environment probe; matching rejects candidates missing a required bit.
+ */
+enum class StrategyRequirement(val token: String, val bit: ULong) {
+    KTLS_ENABLED("ktls_enabled", 1uL),
+    ;
+
+    fun isSatisfiedBy(facts: DeviceFacts): Boolean =
+        (facts.satisfiedRequirements and bit) != 0uL
+
+    companion object {
+        fun fromToken(token: String?): StrategyRequirement? = entries.firstOrNull { it.token == token }
+    }
+}
+
 sealed interface MatchOutcome {
     data class Matched(val reason: String) : MatchOutcome
     data class Rejected(val reason: String) : MatchOutcome
@@ -166,6 +183,7 @@ data class StrategyDescriptor(
     val source: StrategySource,
     val sourceFile: String? = null,
     val rawProfile: ValueMap? = null,
+    val requirements: Set<StrategyRequirement> = emptySet(),
 ) {
     val pipelineAvailable: Boolean
         get() = ComponentAvailability.frontendAvailable(frontend) &&
@@ -177,6 +195,7 @@ data class StrategyCandidate(
     val descriptor: StrategyDescriptor,
     val matchOutcome: MatchOutcome,
     val lastSucceeded: Boolean = false,
+    val unmetRequirements: Set<StrategyRequirement> = emptySet(),
 ) {
     val isMatched: Boolean get() = matchOutcome is MatchOutcome.Matched
 
@@ -197,10 +216,19 @@ object StrategyRanker {
         lastSucceededId: String? = null,
     ): List<StrategyCandidate> = descriptors
         .map { desc ->
+            val match = desc.match.evaluate(facts)
+            val unmet = desc.requirements.filterNot { it.isSatisfiedBy(facts) }.toSet()
+            val outcome = if (match is MatchOutcome.Matched && unmet.isNotEmpty()) {
+                val tokens = unmet.map { it.token }.sorted().joinToString(", ")
+                MatchOutcome.Rejected("requires $tokens")
+            } else {
+                match
+            }
             StrategyCandidate(
                 descriptor = desc,
-                matchOutcome = desc.match.evaluate(facts),
+                matchOutcome = outcome,
                 lastSucceeded = lastSucceededId != null && desc.id == lastSucceededId,
+                unmetRequirements = unmet,
             )
         }
         .sortedWith(CandidateComparator)

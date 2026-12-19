@@ -1,5 +1,6 @@
 package org.lsposed.lsprivilege.data.profile
 
+import org.lsposed.lsprivilege.data.asValueList
 import org.lsposed.lsprivilege.data.asValueMap
 import org.lsposed.lsprivilege.data.component.BackendKind
 import org.lsposed.lsprivilege.data.component.FrontendKind
@@ -75,6 +76,7 @@ object BackendRegistry {
         "schema_version", "id", "title", "release", "kernel_major",
         "frontend", "backend", "pipeline", "match", "strategy",
         "recommend_shizuku", "route", "fallback", "config", "execution",
+        "requires",
     )
 
     val CommonHandoffExecutionPaths: List<String> = listOf(
@@ -253,6 +255,16 @@ object DirtyWrapSpec : BackendProfileSpec {
             !is Map<*, *> -> errors += ConfigError("config", "config must be an object")
             else -> validateConfig(config, errors)
         }
+        errors += ProfileResolver.validateRequires(profile)
+        val declaredRequirements = profile["requires"].asValueList().orEmpty()
+            .mapNotNull { StrategyRequirement.fromToken(it as? String) }
+            .toSet()
+        if (StrategyRequirement.KTLS_ENABLED !in declaredRequirements) {
+            errors += ConfigError(
+                "requires",
+                "${kind.token} requires ${StrategyRequirement.KTLS_ENABLED.token}",
+            )
+        }
         return errors
     }
 
@@ -360,6 +372,7 @@ class GenericPlaceholderBackendSpec(
         if (fallbackTo != null && fallbackTo != "none" && !capabilities.supportsFallbackRoute) {
             errors += ConfigError("fallback.to", "${kind.token} does not support fallback routes")
         }
+        errors += ProfileResolver.validateRequires(profile)
         return errors
     }
 

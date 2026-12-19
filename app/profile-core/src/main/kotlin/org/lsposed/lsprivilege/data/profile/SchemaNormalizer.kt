@@ -122,6 +122,9 @@ object SchemaNormalizer {
             is Number -> rec.toLong() == 1L
             else -> false
         }
+        val requirements = entry["requires"].asValueList().orEmpty()
+            .mapNotNull { StrategyRequirement.fromToken(it as? String) }
+            .toSet()
 
         return StrategyDescriptor(
             schemaVersion = 2,
@@ -140,6 +143,7 @@ object SchemaNormalizer {
             source = source,
             sourceFile = sourceFile,
             rawProfile = entry,
+            requirements = requirements,
         )
     }
 

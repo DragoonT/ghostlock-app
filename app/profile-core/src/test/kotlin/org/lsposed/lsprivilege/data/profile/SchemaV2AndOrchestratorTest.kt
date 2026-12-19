@@ -27,6 +27,45 @@ class SchemaV2AndOrchestratorTest {
     }
 
     @Test
+    fun `schema v2 requires list validates tokens and rejects malformed entries`() {
+        fun profile(requires: Any?) = valueMapOf(
+            "schema_version" to 2,
+            "id" to "requires-test",
+            "pipeline" to valueMapOf(
+                "frontend" to FrontendKind.UmhForward.token,
+                "backend" to BackendKind.Cve2026_64560.token,
+            ),
+            "requires" to requires,
+            "config" to valueMapOf("max_attempts" to 1L),
+        )
+
+        assertEquals(
+            emptyList<ConfigError>(),
+            ProfileResolver.validateMerged(profile(listOf("ktls_enabled")), null, null),
+        )
+        val omitted = profile(listOf("ktls_enabled")).apply { remove("requires") }
+        assertEquals(emptyList<ConfigError>(), ProfileResolver.validateMerged(omitted, null, null))
+
+        val notList = ProfileResolver.validateMerged(profile("ktls_enabled"), null, null)
+        assertTrue(notList.any { it.fieldPath == "requires" })
+
+        val nonString = ProfileResolver.validateMerged(profile(listOf(1, "ktls_enabled")), null, null)
+        assertTrue(nonString.any { it.fieldPath == "requires[0]" })
+
+        val unknown = ProfileResolver.validateMerged(profile(listOf("nope")), null, null)
+        assertTrue(unknown.any { it.fieldPath == "requires[0]" && it.message.contains("nope") })
+
+        val parsed = requireNotNull(
+            SchemaNormalizer.parse(
+                profile(listOf("ktls_enabled", "nope")),
+                StrategySource.BUILTIN_GENERIC,
+                "requires.conf",
+            ),
+        )
+        assertEquals(setOf(StrategyRequirement.KTLS_ENABLED), parsed.requirements)
+    }
+
+    @Test
     fun `SchemaNormalizer parses schema v2 generic strategy without hardcoded release`() {
         val text = """
             schema_version = 2
@@ -36,6 +75,7 @@ class SchemaV2AndOrchestratorTest {
               frontend = "umh_forward"
               backend = "cve_2026_64560"
             }
+            requires = [ "ktls_enabled" ]
             match {
               kernels = [
                 { kmi = "android14-6.1", min = "6.1.0", max = "6.1.194" }
@@ -81,6 +121,7 @@ class SchemaV2AndOrchestratorTest {
         )
         assertEquals("2026-08-01", desc.match.securityPatchMax)
         assertEquals(listOf("BlockedBrand"), desc.match.excludeBrands)
+        assertEquals(setOf(StrategyRequirement.KTLS_ENABLED), desc.requirements)
 
         // Non-43499 v2 strategy validates cleanly without task_struct / cred / offset.
         assertEquals(emptyList<ConfigError>(), ProfileResolver.validateMerged(map, null, null))
@@ -125,6 +166,7 @@ class SchemaV2AndOrchestratorTest {
               frontend = "umh_forward"
               backend = "cve_2026_145930"
             }
+            requires = [ "ktls_enabled" ]
             match {
               kernels = [
                 { kmi = "android15-6.6", max = "6.6.164" }
@@ -170,11 +212,16 @@ class SchemaV2AndOrchestratorTest {
         assertEquals(StrategyTier.EXPERIMENTAL, desc.tier)
         assertTrue(desc.autoProbe)
 
-        fun facts(release: String, securityPatch: String = "2026-06-01") = DeviceFacts(
+        fun facts(
+            release: String,
+            securityPatch: String = "2026-06-01",
+            ktlsEnabled: Boolean = true,
+        ) = DeviceFacts(
             unameRelease = release,
             sdkInt = 35,
             securityPatch = securityPatch,
             brand = "Pixel",
+            satisfiedRequirements = if (ktlsEnabled) StrategyRequirement.KTLS_ENABLED.bit else 0uL,
         )
 
         // Omitted min accepts low sublevels; max is inclusive.
@@ -249,6 +296,18 @@ class SchemaV2AndOrchestratorTest {
             facts("6.6.165-android15-8-g000000000000-ab00000000-4k"),
         )
         assertTrue(StrategyRanker.buildQueue(outOfRange, pinnedStrategyId = desc.id).isEmpty())
+
+        val noKtls = StrategyRanker.evaluateAll(
+            listOf(desc),
+            facts("6.6.164-android15-8-g000000000000-ab00000000-4k", ktlsEnabled = false),
+        )
+        val blocked = noKtls.single()
+        assertFalse(blocked.isMatched)
+        assertFalse(blocked.isRunnable)
+        assertEquals(setOf(StrategyRequirement.KTLS_ENABLED), blocked.unmetRequirements)
+        assertTrue(blocked.matchReason.contains("ktls_enabled"))
+        assertTrue(StrategyRanker.buildQueue(noKtls).isEmpty())
+        assertTrue(StrategyRanker.buildQueue(noKtls, pinnedStrategyId = desc.id).isEmpty())
     }
 
     @Test

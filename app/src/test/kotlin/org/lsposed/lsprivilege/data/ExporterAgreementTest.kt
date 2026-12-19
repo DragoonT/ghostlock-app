@@ -7,6 +7,7 @@ import org.lsposed.lsprivilege.data.component.FrontendKind
 import org.lsposed.lsprivilege.data.profile.DeviceFacts
 import org.lsposed.lsprivilege.data.profile.KernelRange
 import org.lsposed.lsprivilege.data.profile.MatchOutcome
+import org.lsposed.lsprivilege.data.profile.StrategyRequirement
 import org.lsposed.lsprivilege.data.profile.StrategySource
 import org.lsposed.lsprivilege.data.profile.StrategyTier
 import org.lsposed.lsprivilege.domain.model.CpuPair
@@ -209,6 +210,7 @@ class ExporterAgreementTest {
             assertTrue(descriptor.autoProbe)
             assertTrue(descriptor.stopChainOnDirty)
             assertTrue(descriptor.recommendShizuku)
+            assertEquals(setOf(StrategyRequirement.KTLS_ENABLED), descriptor.requirements)
             for (case in dirtyWrapRanges) {
                 assertTrue(
                     "${case.kmi}: runtime sample uname did not match",

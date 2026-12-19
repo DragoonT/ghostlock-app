@@ -261,6 +261,7 @@ class AndroidLSPrivilegeRepository(context: Context) : LSPrivilegeRepository {
         securityPatch = Build.VERSION.SECURITY_PATCH.orEmpty(),
         brand = Build.BRAND.orEmpty(),
         socName = socName,
+        satisfiedRequirements = EnvironmentProbe.satisfiedRequirements,
     )
 
     private fun lastSucceededStrategyFor(release: String): String? {

@@ -418,6 +418,16 @@ from fixed `release` strings and kernel-internal struct layouts:
   requiring `task_struct`, `cred`, or `offset` blocks. Non-`cve_2026_43499`
   backends serialize numeric/boolean `config` entries into a `backend.<name>`
   PRIV1 v2 section.
+- **Prerequisites (`requires`)**: optional top-level list of requirement tokens
+  (`requires = [ "ktls_enabled" ]`); malformed lists or unknown tokens fail
+  validation. The app probes the host environment once at startup (kTLS probe:
+  `socket(AF_INET, SOCK_STREAM, 0)` then
+  `setsockopt(fd, IPPROTO_TCP, TCP_ULP, "tls", sizeof("tls"))`; success or
+  `ENOTCONN` means kTLS is enabled, while `ENOENT`/`ENOPROTOOPT` mean it is
+  not), caches the result, and rejects strategies with unmet prerequisites at
+  matching time so they are not advertised or queued as runnable. The native
+  exploit run does not probe the environment again. DirtyWrap
+  (`cve_2026_145930`) requires `ktls_enabled`.
 - **Index registration**: `index.conf` accepts an optional `strategies` array
   alongside exact `profiles`. Existing `schema_version = 1` files are
   normalized into the same internal model at read time with no file changes.

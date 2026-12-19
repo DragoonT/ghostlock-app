@@ -26,6 +26,7 @@ class DirtyWrapProfileCoreTest {
         pipeline {
           backend = "cve_2026_145930"
         }
+        requires = [ "ktls_enabled" ]
         strategy {
           tier = "generic"
           priority = 40
@@ -58,6 +59,7 @@ class DirtyWrapProfileCoreTest {
         "id" to "dirtywrap-test",
         "title" to "DirtyWrap test",
         "pipeline" to pipeline,
+        "requires" to listOf("ktls_enabled"),
         "config" to config,
         "execution" to valueMapOf("handoff" to valueMapOf("module_poll_attempts" to 20)),
     )
@@ -164,6 +166,42 @@ class DirtyWrapProfileCoreTest {
     }
 
     @Test
+    fun `DirtyWrapSpec requires the ktls_enabled prerequisite token`() {
+        val spec = DirtyWrapSpec
+        val valid = validProfile()
+        assertEquals(emptyList<ConfigError>(), spec.validate(valid, null, null))
+
+        val missing = validProfile().apply { remove("requires") }
+        assertTrue(spec.validate(missing, null, null).any { it.fieldPath == "requires" })
+
+        val empty = validProfile().apply { this["requires"] = emptyList<String>() }
+        assertTrue(spec.validate(empty, null, null).any { it.fieldPath == "requires" })
+
+        val notList = validProfile().apply { this["requires"] = "ktls_enabled" }
+        assertTrue(spec.validate(notList, null, null).any { it.fieldPath == "requires" })
+
+        val nonString = validProfile().apply { this["requires"] = listOf(1) }
+        val nonStringErrors = spec.validate(nonString, null, null)
+        assertTrue(nonStringErrors.any { it.fieldPath == "requires[0]" })
+        assertTrue(nonStringErrors.any { it.fieldPath == "requires" })
+
+        val unknown = validProfile().apply {
+            this["requires"] = listOf("not_a_requirement", "ktls_enabled")
+        }
+        val unknownErrors = spec.validate(unknown, null, null)
+        assertTrue(unknownErrors.any { it.fieldPath == "requires[0]" })
+        assertFalse(unknownErrors.any { it.fieldPath == "requires" })
+
+        val parsed = requireNotNull(
+            HoconSupport.parseValue(strategyText).asValueMap(),
+        )
+        val descriptor = requireNotNull(
+            SchemaNormalizer.parse(parsed, StrategySource.BUILTIN_GENERIC, "dirtywrap-test.conf"),
+        )
+        assertEquals(setOf(StrategyRequirement.KTLS_ENABLED), descriptor.requirements)
+    }
+
+    @Test
     fun `DirtyWrapSpec validates schema id and top-level keys`() {
         val spec = DirtyWrapSpec
         val withUnknownTop = validProfile().apply { this["task_struct"] = valueMapOf("prio" to 1) }
@@ -236,6 +274,7 @@ class DirtyWrapProfileCoreTest {
                 "schema_version" to 2,
                 "id" to "dirtywrap-test",
                 "pipeline" to valueMapOf("backend" to BackendKind.Cve2026_145930.token),
+                "requires" to listOf("ktls_enabled"),
                 "config" to config,
                 "execution" to valueMapOf(),
             ),
@@ -336,6 +375,7 @@ class DirtyWrapProfileCoreTest {
         assertEquals(BackendKind.Cve2026_145930, descriptor.backend)
         assertNull(descriptor.route)
         assertNull(descriptor.fallbackRoute)
+        assertEquals(setOf(StrategyRequirement.KTLS_ENABLED), descriptor.requirements)
         assertTrue(descriptor.pipelineAvailable)
         assertFalse(descriptor.autoProbe)
 
@@ -543,6 +583,7 @@ class DirtyWrapProfileCoreTest {
                   frontend = "umh_forward"
                   backend = "cve_2026_145930"
                 }
+                requires = [ "ktls_enabled" ]
                 match {
                   uname_exact = "$uname"
                 }
@@ -630,6 +671,7 @@ class DirtyWrapProfileCoreTest {
                   frontend = "umh_forward"
                   backend = "cve_2026_145930"
                 }
+                requires = [ "ktls_enabled" ]
                 match {
                   kernels = [
                     { kmi = "android12-5.10", max = "5.10.276" }
