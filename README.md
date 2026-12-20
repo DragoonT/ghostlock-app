@@ -4,6 +4,14 @@
 
 LSPrivilege is a modular Android kernel privilege-escalation app for gaining temporary root on supported kernels and loading root managers such as KernelSU or APatch. It supports multiple exploit backends and currently ships CVE-2026-43499 and a clean-room CVE-2026-145930/DirtyWrap backend.
 
+## Issue maintenance rules
+
+- **Standalone device support requests are out of scope.** Requests to add a device, kernel, or profile, questions about support timelines, and requests for kernels that have patched the vulnerability used by the current exploit may be closed as not planned.
+- Device-specific failure reports require an in-scope kernel, an unpatched vulnerability relevant to the current exploit, and an actual failed attempt. Describe what you tried and the result, such as a message shown while parsing an OTA link. A model, version, or link alone is insufficient.
+- Search [open and closed issues](https://github.com/LSPosed/LSPrivilege/issues?q=is%3Aissue) before filing. Add information about the same problem to the existing thread. A shared model or version alone does not establish a duplicate.
+- Empty or unrelated posts may be closed as invalid. Success reports with no outstanding action may be closed as completed.
+- Issues labeled `need more info` may be closed as not planned if 14 days pass without a substantive response to a specific request for information.
+
 ## Backends
 
 | Backend | Matching | Notes |
