@@ -22,7 +22,7 @@ namespace lsprivilege::runtime::frontend {
      * The root_child frontend is realized by session/root_child_frontend.*
      * (handoff step) with the victim/handoff code below; the umh_forward
      * frontend is realized by session/umh_forward_frontend.cpp on top of the
-     * dirtywrap UmhGate.
+     * shared platform MarkerGate (DirtyWrap supplies the protocol spec).
      *
      * Responsibility split (do not merge):
      *   - child lifecycle boundary: session/victim_context.* + victim_process.*

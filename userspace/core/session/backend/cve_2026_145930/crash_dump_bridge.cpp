@@ -1,7 +1,9 @@
 #include "session/backend/cve_2026_145930/crash_dump_bridge.hpp"
 
+#include "platform/proc.hpp"
 #include "session/backend/cve_2026_145930/crash_dump_runner.hpp"
 #include "session/backend/cve_2026_145930/ktls_platform.hpp"
+#include "support/path.hpp"
 
 #include <cerrno>
 #include <charconv>
@@ -61,16 +63,12 @@ namespace lsprivilege::session::backend::dirtywrap {
     std::int32_t CrashDumpBridge::copy_path(
         std::array<char, kMaxPathLength> &destination,
         std::string_view source) noexcept {
-        if (source.empty() ||
-            source.find('\0') != std::string_view::npos) {
-            return EINVAL;
-        }
-        if (source.size() >= destination.size()) return ENAMETOOLONG;
-        for (std::size_t i = 0; i < source.size(); ++i) {
-            destination[i] = source[i];
-        }
-        destination[source.size()] = '\0';
-        return 0;
+        const auto result = support::copy_path(
+                std::span<char>(destination.data(), destination.size()),
+                source);
+        if (result.has_value()) return 0;
+        return result.error() == support::PathError::TooLong ? ENAMETOOLONG
+                                                             : EINVAL;
     }
 
     std::int32_t CrashDumpBridge::validate_request(
@@ -145,7 +143,7 @@ namespace lsprivilege::session::backend::dirtywrap {
             errno = error;
             return -1;
         }
-        if (crash_dump_runner::wait_helper(child, timeout_ms_) != 0) {
+        if (lsprivilege::platform::wait_child_zero(child, timeout_ms_) != 0) {
             error = current_errno_or(EIO);
             errno = error;
             return -1;
@@ -200,7 +198,7 @@ namespace lsprivilege::session::backend::dirtywrap {
          * the timeout. This bounds stdout to pipe capacity; the current
          * <=256-byte verification/readback use fits, larger fails with timeout. */
         const std::int32_t wait_result =
-                crash_dump_runner::wait_helper(child, timeout_ms_);
+                lsprivilege::platform::wait_child_zero(child, timeout_ms_);
         if (wait_result != 0) {
             const std::int32_t wait_error = current_errno_or(EIO);
             platform::close_fd(read_fd);

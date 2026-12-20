@@ -1,5 +1,8 @@
 #include "session/backend/cve_2026_145930/module_image_patcher.hpp"
 
+#include "support/path.hpp"
+#include "support/range.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -8,18 +11,21 @@
 
 namespace lsprivilege::session::backend::dirtywrap {
     namespace {
+        using support::ranges_overlap;
+
         [[nodiscard]] std::expected<void, ModuleImagePatchError> validate_path(
             std::string_view path) noexcept {
-            if (path.empty()) {
-                return std::unexpected(ModuleImagePatchError::EmptyPath);
+            switch (support::validate_path(path, kModulePathCapacity)) {
+                case support::PathError::Ok:
+                    return {};
+                case support::PathError::Empty:
+                    return std::unexpected(ModuleImagePatchError::EmptyPath);
+                case support::PathError::EmbeddedNul:
+                    return std::unexpected(ModuleImagePatchError::EmbeddedNul);
+                case support::PathError::TooLong:
+                    return std::unexpected(ModuleImagePatchError::PathTooLong);
             }
-            if (path.find('\0') != std::string_view::npos) {
-                return std::unexpected(ModuleImagePatchError::EmbeddedNul);
-            }
-            if (path.size() >= kModulePathCapacity) {
-                return std::unexpected(ModuleImagePatchError::PathTooLong);
-            }
-            return {};
+            return std::unexpected(ModuleImagePatchError::PathTooLong);
         }
 
         [[nodiscard]] std::expected<std::size_t, ModuleImagePatchError>
@@ -58,13 +64,6 @@ namespace lsprivilege::session::backend::dirtywrap {
                         ModuleImagePatchError::TruncatedField);
             }
             return found;
-        }
-
-        [[nodiscard]] bool ranges_overlap(std::size_t begin_a,
-                                          std::size_t end_a,
-                                          std::size_t begin_b,
-                                          std::size_t end_b) noexcept {
-            return begin_a < end_b && begin_b < end_a;
         }
     } // namespace
 

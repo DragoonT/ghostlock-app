@@ -1,48 +1,24 @@
 #include "session/backend/cve_2026_145930/hook_planner.hpp"
 
-#include <limits>
+#include "support/bytes.hpp"
+#include "support/range.hpp"
 
 namespace lsprivilege::session::backend::dirtywrap {
     namespace {
-        constexpr std::uint64_t kU64Max =
-                std::numeric_limits<std::uint64_t>::max();
         constexpr std::uint64_t kInstructionLength = 4;
 
         constexpr std::uint32_t kLandingPadBtiC = 0xD503245FU;
         constexpr std::uint32_t kLandingPadPaciasp = 0xD503233FU;
         constexpr std::uint32_t kLandingPadPacibsp = 0xD503237FU;
 
+        using support::checked_add;
+        using support::ranges_overlap;
+
         [[nodiscard]] bool is_recognized_landing_pad(
             std::uint32_t instruction) noexcept {
             return instruction == kLandingPadBtiC ||
                    instruction == kLandingPadPaciasp ||
                    instruction == kLandingPadPacibsp;
-        }
-
-        [[nodiscard]] bool checked_add(std::uint64_t left,
-                                       std::uint64_t right,
-                                       std::uint64_t &out) noexcept {
-            if (left > kU64Max - right) return false;
-            out = left + right;
-            return true;
-        }
-
-        [[nodiscard]] bool ranges_overlap(std::uint64_t begin_a,
-                                          std::uint64_t end_a,
-                                          std::uint64_t begin_b,
-                                          std::uint64_t end_b) noexcept {
-            return begin_a < end_b && begin_b < end_a;
-        }
-
-        [[nodiscard]] std::uint32_t read_u32_le(
-            std::span<const std::byte> bytes, std::uint64_t offset) noexcept {
-            std::uint32_t value = 0;
-            const std::size_t base = static_cast<std::size_t>(offset);
-            for (unsigned int index = 0; index < 4; ++index) {
-                value |= std::to_integer<std::uint32_t>(bytes[base + index])
-                         << (8U * index);
-            }
-            return value;
         }
 
         [[nodiscard]] HookPlanError map_symbol_error(
@@ -173,8 +149,12 @@ namespace lsprivilege::session::backend::dirtywrap {
                 image_size - file_offset < kInstructionLength) {
                 return std::unexpected(HookPlanError::BlockOutOfRange);
             }
-            const std::uint32_t word =
-                    read_u32_le(image_bytes, file_offset);
+            std::uint32_t word = 0;
+            if (!support::read_le(image_bytes,
+                                  static_cast<std::size_t>(file_offset),
+                                  word)) {
+                return std::unexpected(HookPlanError::BlockOutOfRange);
+            }
             if (is_recognized_landing_pad(word)) {
                 if (static_cast<std::uint32_t>(pads_skipped) >=
                     kMaxHookLandingPads) {

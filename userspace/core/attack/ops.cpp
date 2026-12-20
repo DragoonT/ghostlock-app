@@ -9,7 +9,10 @@
 #include "attack/ops.hpp"
 #include "support/fatal_error.hpp"
 
+#include "kernel/target.h"
+#include "profile/accessors.hpp"
 #include "session/exploit_session.hpp"
+#include "session/runtime_config.h"
 
 #include <algorithm>
 #include <array>
@@ -18,6 +21,8 @@
 #include <linux/perf_event.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/utsname.h>
 
 namespace lsprivilege::attack {

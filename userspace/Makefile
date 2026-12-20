@@ -23,6 +23,11 @@ CXX_SRCS := \
   core/main.cpp \
   core/attack/ops.cpp \
   core/profile/entry.cpp \
+  core/platform/fs.cpp \
+  core/platform/io.cpp \
+  core/platform/selinux.cpp \
+  core/platform/proc.cpp \
+  core/platform/marker_gate.cpp \
   core/memory/address_space.cpp \
   core/memory/heap_context.cpp \
   core/race/pi_race.cpp \
@@ -34,11 +39,20 @@ CXX_SRCS := \
   core/route/multicast_waiter_route.cpp \
   core/memory/payload_builder.cpp \
   core/session/runtime_config.cpp \
+  core/session/root_preflight.cpp \
   core/profile/binary.cpp \
-  core/support/util.cpp \
+  core/support/bytes.cpp \
+  core/support/log_flush.cpp \
+  core/race/thread_ops.cpp \
+  core/race/failure.cpp \
+  core/attack/startup_diagnostics.cpp \
+  core/memory/payload_page_pool.cpp \
+  core/memory/skb_payload_builder.cpp \
+  core/memory/kernel_page_preparer.cpp \
   core/session/exploit_session.cpp \
   core/session/root_child_frontend.cpp \
   core/session/umh_forward_frontend.cpp \
+  core/session/umh_gate_service.cpp \
   core/session/backend/cve_2026_43499_backend.cpp \
   core/session/backend/cve_2026_145930_backend.cpp \
   core/session/backend/cve_2026_145930/ktls_page_cache_writer.cpp \
@@ -134,7 +148,8 @@ NATIVE_HOST_TESTS := \
   run_state_test address_space_test ktls_page_cache_writer_test \
   patch_transaction_test elf64_aarch64_test crash_dump_bridge_test \
   module_image_patcher_test init_payload_builder_test hook_planner_test \
-  umh_gate_test dirtywrap_procedure_test
+  umh_gate_test dirtywrap_procedure_test path_test range_bytes_test \
+  fs_io_test poll_test selinux_test proc_test marker_gate_test session_layout_test
 
 native-host-tests: $(addprefix $(HOST_BUILD_DIR)/,$(NATIVE_HOST_TESTS))
 	@status=0; for test in $^; do $$test || status=1; done; exit $$status
@@ -158,6 +173,7 @@ HOST_ATTACK_DATAFLOW_SOURCES := \
   core/session/root_child_frontend.cpp \
   core/session/exploit_session.cpp \
   core/session/runtime_config.cpp \
+  core/session/root_preflight.cpp \
   core/memory/heap_context.cpp \
   core/memory/address_space.cpp \
   core/race/pi_race.cpp \
@@ -282,15 +298,55 @@ $(HOST_BUILD_DIR)/hook_planner_test: core/tests/hook_planner_test.cpp \
 
 $(HOST_BUILD_DIR)/umh_gate_test: core/tests/umh_gate_test.cpp \
   core/session/backend/cve_2026_145930/umh_gate.cpp \
-  core/session/backend/cve_2026_145930/umh_gate.hpp
+  core/session/backend/cve_2026_145930/umh_gate.hpp \
+  core/platform/marker_gate.cpp core/platform/marker_gate.hpp \
+  core/platform/fs.cpp core/platform/fs.hpp \
+  core/platform/io.cpp core/platform/io.hpp \
+  core/support/native_resource.cpp core/support/native_resource.hpp
 	@mkdir -p $(HOST_BUILD_DIR)
-	$(HOST_CXX) $(HOST_CXXFLAGS) -pthread -Icore core/tests/umh_gate_test.cpp core/session/backend/cve_2026_145930/umh_gate.cpp -o $@
+	$(HOST_CXX) $(HOST_CXXFLAGS) -pthread -Icore core/tests/umh_gate_test.cpp core/session/backend/cve_2026_145930/umh_gate.cpp core/platform/marker_gate.cpp core/platform/fs.cpp core/platform/io.cpp core/support/native_resource.cpp -o $@
+
+$(HOST_BUILD_DIR)/marker_gate_test: core/tests/marker_gate_test.cpp \
+  core/platform/marker_gate.cpp core/platform/marker_gate.hpp \
+  core/platform/fs.cpp core/platform/fs.hpp \
+  core/platform/io.cpp core/platform/io.hpp \
+  core/support/native_resource.cpp core/support/native_resource.hpp
+	@mkdir -p $(HOST_BUILD_DIR)
+	$(HOST_CXX) $(HOST_CXXFLAGS) -pthread -Icore core/tests/marker_gate_test.cpp core/platform/marker_gate.cpp core/platform/fs.cpp core/platform/io.cpp core/support/native_resource.cpp -o $@
+
+$(HOST_BUILD_DIR)/session_layout_test: core/tests/session_layout_test.cpp core/session/exploit_session.hpp core/platform/marker_gate.hpp
+	@mkdir -p $(HOST_BUILD_DIR)
+	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore $< -o $@
 
 $(HOST_BUILD_DIR)/dirtywrap_procedure_test: core/tests/dirtywrap_procedure_test.cpp \
   core/session/backend/cve_2026_145930/dirtywrap_procedure.hpp \
   core/session/backend/cve_2026_145930/crash_dump_bridge.hpp \
   core/session/backend/cve_2026_145930/module_image_patcher.hpp \
   core/session/stage_types.hpp
+	@mkdir -p $(HOST_BUILD_DIR)
+	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore $< -o $@
+
+$(HOST_BUILD_DIR)/fs_io_test: core/tests/fs_io_test.cpp core/platform/fs.cpp core/platform/fs.hpp core/platform/io.cpp core/platform/io.hpp core/support/native_resource.cpp core/support/native_resource.hpp
+	@mkdir -p $(HOST_BUILD_DIR)
+	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore core/tests/fs_io_test.cpp core/platform/fs.cpp core/platform/io.cpp core/support/native_resource.cpp -o $@
+
+$(HOST_BUILD_DIR)/poll_test: core/tests/poll_test.cpp core/platform/poll.hpp
+	@mkdir -p $(HOST_BUILD_DIR)
+	$(HOST_CXX) $(HOST_CXXFLAGS) -pthread -Icore $< -o $@
+
+$(HOST_BUILD_DIR)/selinux_test: core/tests/selinux_test.cpp core/platform/selinux.cpp core/platform/selinux.hpp core/support/native_resource.cpp core/support/native_resource.hpp
+	@mkdir -p $(HOST_BUILD_DIR)
+	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore core/tests/selinux_test.cpp core/platform/selinux.cpp core/support/native_resource.cpp -o $@
+
+$(HOST_BUILD_DIR)/proc_test: core/tests/proc_test.cpp core/platform/proc.cpp core/platform/proc.hpp
+	@mkdir -p $(HOST_BUILD_DIR)
+	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore core/tests/proc_test.cpp core/platform/proc.cpp -o $@
+
+$(HOST_BUILD_DIR)/path_test: core/tests/path_test.cpp core/support/path.hpp
+	@mkdir -p $(HOST_BUILD_DIR)
+	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore $< -o $@
+
+$(HOST_BUILD_DIR)/range_bytes_test: core/tests/range_bytes_test.cpp core/support/range.hpp core/support/bytes.hpp
 	@mkdir -p $(HOST_BUILD_DIR)
 	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore $< -o $@
 
@@ -376,9 +432,9 @@ $(HOST_BUILD_DIR)/runtime_paths_test: core/tests/runtime_paths_test.cpp core/ses
 	@mkdir -p $(HOST_BUILD_DIR)
 	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore $< -o $@
 
-$(HOST_BUILD_DIR)/handoff_probe_test: core/tests/handoff_probe_test.cpp core/session/handoff_probe.cpp core/session/handoff_probe.hpp core/support/native_resource.cpp core/support/native_resource.hpp
+$(HOST_BUILD_DIR)/handoff_probe_test: core/tests/handoff_probe_test.cpp core/session/handoff_probe.cpp core/session/handoff_probe.hpp core/platform/selinux.cpp core/platform/selinux.hpp core/support/native_resource.cpp core/support/native_resource.hpp
 	@mkdir -p $(HOST_BUILD_DIR)
-	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore core/tests/handoff_probe_test.cpp core/session/handoff_probe.cpp core/support/native_resource.cpp -o $@
+	$(HOST_CXX) $(HOST_CXXFLAGS) -Icore core/tests/handoff_probe_test.cpp core/session/handoff_probe.cpp core/platform/selinux.cpp core/support/native_resource.cpp -o $@
 
 $(HOST_BUILD_DIR)/victim_context_test: core/tests/victim_context_test.cpp core/session/victim_context.cpp core/session/victim_context.hpp core/support/native_resource.cpp core/support/native_resource.hpp
 	@mkdir -p $(HOST_BUILD_DIR)

@@ -1,6 +1,9 @@
 #include "session/backend/cve_2026_145930/init_payload_builder.hpp"
 
 #include "session/backend/cve_2026_145930/elf64_aarch64.hpp"
+#include "support/bytes.hpp"
+#include "support/path.hpp"
+#include "support/range.hpp"
 
 #include <algorithm>
 #include <array>
@@ -14,45 +17,25 @@ namespace lsprivilege::session::backend::dirtywrap {
                 std::numeric_limits<std::uint64_t>::max();
         constexpr std::uint64_t kInstructionLength = 4;
 
-        [[nodiscard]] bool ranges_overlap(std::uint64_t begin_a,
-                                          std::uint64_t end_a,
-                                          std::uint64_t begin_b,
-                                          std::uint64_t end_b) noexcept {
-            return begin_a < end_b && begin_b < end_a;
-        }
-
-        [[nodiscard]] bool checked_add(std::uint64_t left,
-                                       std::uint64_t right,
-                                       std::uint64_t &out) noexcept {
-            if (left > kU64Max - right) return false;
-            out = left + right;
-            return true;
-        }
+        using support::checked_add;
+        using support::ranges_overlap;
 
         [[nodiscard]] std::expected<void, InitPayloadError> validate_path(
             std::string_view path,
             std::uint64_t capacity) noexcept {
-            if (path.empty()) {
-                return std::unexpected(InitPayloadError::PathEmpty);
+            switch (support::validate_path(
+                    path, static_cast<std::size_t>(capacity))) {
+                case support::PathError::Ok:
+                    return {};
+                case support::PathError::Empty:
+                    return std::unexpected(InitPayloadError::PathEmpty);
+                case support::PathError::EmbeddedNul:
+                    return std::unexpected(
+                            InitPayloadError::PathEmbeddedNul);
+                case support::PathError::TooLong:
+                    return std::unexpected(InitPayloadError::PathTooLong);
             }
-            if (path.find('\0') != std::string_view::npos) {
-                return std::unexpected(InitPayloadError::PathEmbeddedNul);
-            }
-            const std::uint64_t length =
-                    static_cast<std::uint64_t>(path.size());
-            if (capacity == 0 || length >= capacity) {
-                return std::unexpected(InitPayloadError::PathTooLong);
-            }
-            return {};
-        }
-
-        void write_u32_le(std::span<std::byte> bytes, std::uint64_t offset,
-                          std::uint32_t value) noexcept {
-            for (unsigned int index = 0; index < 4; ++index) {
-                bytes[static_cast<std::size_t>(offset) + index] =
-                        static_cast<std::byte>(
-                                (value >> (8U * index)) & 0xFFU);
-            }
+            return std::unexpected(InitPayloadError::PathTooLong);
         }
     } // namespace
 
@@ -246,9 +229,18 @@ namespace lsprivilege::session::backend::dirtywrap {
         fill_path(metadata.ko_target_path_offset,
                   metadata.ko_target_path_capacity,
                   request.paths.ko_target_path);
-        write_u32_le(payload, metadata.relocated_instruction_offset,
-                     request.relocated_instruction);
-        write_u32_le(payload, metadata.return_branch_offset, return_branch);
+        if (!support::write_le(
+                    payload,
+                    static_cast<std::size_t>(
+                            metadata.relocated_instruction_offset),
+                    request.relocated_instruction) ||
+            !support::write_le(
+                    payload,
+                    static_cast<std::size_t>(metadata.return_branch_offset),
+                    return_branch)) {
+            return std::unexpected(
+                    InitPayloadError::InstructionSlotOutOfRange);
+        }
         return result;
     }
 } // namespace lsprivilege::session::backend::dirtywrap

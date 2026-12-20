@@ -1,7 +1,7 @@
 #include "session/backend/cve_2026_145930/dirtywrap_procedure.hpp"
 
 #include "attack/ops.hpp"
-#include "kernelsnitch/utils.h"
+#include "platform/io.hpp"
 #include "profile/model.h"
 #include "session/backend/cve_2026_145930/crash_dump_bridge.hpp"
 #include "session/backend/cve_2026_145930/elf64_aarch64.hpp"
@@ -14,7 +14,11 @@
 #include "session/backend/cve_2026_145930/umh_gate.hpp"
 #include "session/exploit_session.hpp"
 #include "session/handoff_probe.hpp"
+#include "session/root_preflight.hpp"
 #include "session/runtime_config.h"
+#include "session/umh_gate_service.hpp"
+#include "support/bytes.hpp"
+#include "support/logging.h"
 #include "support/native_resource.hpp"
 #include "support/run_state.hpp"
 
@@ -47,7 +51,6 @@ namespace lsprivilege::session::backend::dirtywrap {
         constexpr std::uint32_t kProgramTypeInterp = 3;
         constexpr std::uint16_t kProgramHeaderMinSize = 56;
         constexpr std::size_t kElfHeaderMinSize = 64;
-        constexpr std::size_t kReadChunkBytes = std::size_t{64} * 1024U;
         constexpr int32_t kTriggerKillReapAttempts = 100;
 
         enum class ArtifactError : std::uint8_t {
@@ -62,65 +65,11 @@ namespace lsprivilege::session::backend::dirtywrap {
             MissingLoad,
         };
 
-        enum class FileReadError : std::uint8_t {
-            Ok = 0,
-            OpenFailed,
-            ReadFailed,
-            Empty,
-            TooLarge,
-        };
+        using FileReadError = lsprivilege::platform::BoundedReadError;
 
         using TriggerOutcome = DirtyWrapTriggerOutcome;
         [[nodiscard]] std::string_view as_view(const std::string &text) noexcept {
             return std::string_view(text.data(), text.size());
-        }
-
-        [[nodiscard]] bool read_u16_le(std::span<const std::byte> bytes,
-                                       std::size_t offset,
-                                       std::uint16_t &out) noexcept {
-            if (offset > bytes.size() || bytes.size() - offset < 2U) {
-                return false;
-            }
-            const std::uint16_t low =
-                    std::to_integer<std::uint16_t>(bytes[offset]);
-            const std::uint16_t high =
-                    std::to_integer<std::uint16_t>(bytes[offset + 1U]);
-            out = static_cast<std::uint16_t>(
-                    low | static_cast<std::uint16_t>(high << 8U));
-            return true;
-        }
-
-        [[nodiscard]] bool read_u32_le(std::span<const std::byte> bytes,
-                                       std::size_t offset,
-                                       std::uint32_t &out) noexcept {
-            if (offset > bytes.size() || bytes.size() - offset < 4U) {
-                return false;
-            }
-            std::uint32_t value = 0;
-            for (unsigned int index = 0; index < 4U; ++index) {
-                value |= std::to_integer<std::uint32_t>(
-                                 bytes[offset + index])
-                         << (8U * index);
-            }
-            out = value;
-            return true;
-        }
-
-        [[nodiscard]] bool read_u64_le(std::span<const std::byte> bytes,
-                                       std::size_t offset,
-                                       std::uint64_t &out) noexcept {
-            if (offset > bytes.size() || bytes.size() - offset < 8U) {
-                return false;
-            }
-            std::uint64_t value = 0;
-            for (unsigned int index = 0; index < 8U; ++index) {
-                value |= static_cast<std::uint64_t>(
-                                 std::to_integer<unsigned int>(
-                                         bytes[offset + index]))
-                         << (8U * index);
-            }
-            out = value;
-            return true;
         }
 
         [[nodiscard]] bool valid_elf_ident(
@@ -144,8 +93,8 @@ namespace lsprivilege::session::backend::dirtywrap {
             if (!valid_elf_ident(bytes)) return ArtifactError::BadHeader;
             std::uint16_t type = 0;
             std::uint16_t machine = 0;
-            if (!read_u16_le(bytes, 16U, type) ||
-                !read_u16_le(bytes, 18U, machine)) {
+            if (!support::read_le(bytes, 16U, type) ||
+                !support::read_le(bytes, 18U, machine)) {
                 return ArtifactError::BadHeader;
             }
             if (type != kElfTypeExecutable) return ArtifactError::BadType;
@@ -155,9 +104,9 @@ namespace lsprivilege::session::backend::dirtywrap {
             std::uint64_t phoff = 0;
             std::uint16_t phentsize = 0;
             std::uint16_t phnum = 0;
-            if (!read_u64_le(bytes, 32U, phoff) ||
-                !read_u16_le(bytes, 54U, phentsize) ||
-                !read_u16_le(bytes, 56U, phnum)) {
+            if (!support::read_le(bytes, 32U, phoff) ||
+                !support::read_le(bytes, 54U, phentsize) ||
+                !support::read_le(bytes, 56U, phnum)) {
                 return ArtifactError::BadHeader;
             }
             if (phnum == 0U || phentsize < kProgramHeaderMinSize) {
@@ -177,7 +126,7 @@ namespace lsprivilege::session::backend::dirtywrap {
                         phoff + static_cast<std::uint64_t>(index) *
                                         static_cast<std::uint64_t>(phentsize);
                 std::uint32_t p_type = 0;
-                if (!read_u32_le(bytes,
+                if (!support::read_le(bytes,
                                  static_cast<std::size_t>(entry_offset),
                                  p_type)) {
                     return ArtifactError::BadProgramHeaders;
@@ -200,8 +149,8 @@ namespace lsprivilege::session::backend::dirtywrap {
             if (!valid_elf_ident(bytes)) return ArtifactError::BadHeader;
             std::uint16_t type = 0;
             std::uint16_t machine = 0;
-            if (!read_u16_le(bytes, 16U, type) ||
-                !read_u16_le(bytes, 18U, machine)) {
+            if (!support::read_le(bytes, 16U, type) ||
+                !support::read_le(bytes, 18U, machine)) {
                 return ArtifactError::BadHeader;
             }
             if (type != kElfTypeRelocatable) return ArtifactError::BadType;
@@ -209,39 +158,6 @@ namespace lsprivilege::session::backend::dirtywrap {
                 return ArtifactError::BadMachine;
             }
             return ArtifactError::Ok;
-        }
-
-        [[nodiscard]] FileReadError read_bounded_file(
-                const std::string &path, std::size_t max_bytes,
-                std::vector<std::byte> &out, std::int32_t &error_number) {
-            error_number = 0;
-            out.clear();
-            support::UniqueFd fd(::open(path.c_str(), O_RDONLY | O_CLOEXEC));
-            if (!fd.valid()) {
-                error_number = errno;
-                return FileReadError::OpenFailed;
-            }
-            std::array<std::byte, kReadChunkBytes> buffer{};
-            for (;;) {
-                const ssize_t count =
-                        ::read(fd.get(), buffer.data(), buffer.size());
-                if (count < 0) {
-                    if (errno == EINTR) continue;
-                    error_number = errno;
-                    return FileReadError::ReadFailed;
-                }
-                if (count == 0) break;
-                const std::size_t chunk = static_cast<std::size_t>(count);
-                if (out.size() > max_bytes || chunk > max_bytes - out.size()) {
-                    error_number = EFBIG;
-                    return FileReadError::TooLarge;
-                }
-                out.insert(out.end(), buffer.begin(),
-                           buffer.begin() +
-                                   static_cast<std::ptrdiff_t>(chunk));
-            }
-            if (out.empty()) return FileReadError::Empty;
-            return FileReadError::Ok;
         }
 
         [[nodiscard]] TriggerOutcome trigger_init_orphan(
@@ -348,7 +264,7 @@ namespace lsprivilege::session::backend::dirtywrap {
         runtime_profile.uname_r = uts.release;
         session.profile = profile::TargetProfile::from(&runtime_profile);
 
-        if (!force_attack && ksu_root_owned()) {
+        if (should_skip_rooted_attack(force_attack)) {
             pr_warning("%s already has root; skipping exploit "
                        "(cold boot for a clean run, or enable the forced test)\n",
                        runtime.is_apatch() ? "APatch" : "KernelSU");
@@ -398,7 +314,7 @@ namespace lsprivilege::session::backend::dirtywrap {
 
         std::vector<std::byte> helper_bytes;
         std::int32_t read_error = 0;
-        const FileReadError helper_read = read_bounded_file(
+        const FileReadError helper_read = lsprivilege::platform::read_file_bounded(
                 helper_path, kDirtyWrapHelperMaxBytes, helper_bytes,
                 read_error);
         if (helper_read != FileReadError::Ok) {
@@ -416,7 +332,7 @@ namespace lsprivilege::session::backend::dirtywrap {
         }
 
         std::vector<std::byte> module_bytes;
-        const FileReadError module_read = read_bounded_file(
+        const FileReadError module_read = lsprivilege::platform::read_file_bounded(
                 module_path, kDirtyWrapModuleMaxBytes, module_bytes,
                 read_error);
         if (module_read != FileReadError::Ok) {
@@ -563,20 +479,20 @@ namespace lsprivilege::session::backend::dirtywrap {
         bool trigger_attempted = false;
 
         auto cleanup_gate = [&]() noexcept {
-            if (!gate.has_value()) return;
-            if (gate->setup_complete()) {
-                const UmhGateError cancel_status = gate->cancel();
-                if (cancel_status != UmhGateError::Ok) {
-                    pr_warning("dirtywrap: gate cancel failed (error=%u)\n",
-                               static_cast<unsigned int>(cancel_status));
-                }
-                const UmhGateError cleanup_status = gate->cleanup();
-                if (cleanup_status != UmhGateError::Ok) {
-                    pr_warning("dirtywrap: gate cleanup failed (error=%u)\n",
-                               static_cast<unsigned int>(cleanup_status));
-                }
+            if (!gate.has_value() || !gate->setup_complete()) {
+                gate.reset();
+                return;
             }
-            gate.reset();
+            const UmhGateReleaseResult released = release_umh_gate(
+                    gate, UmhGateReleaseMode::CancelAndCleanup);
+            if (released.cancel != UmhGateError::Ok) {
+                pr_warning("dirtywrap: gate cancel failed (error=%u)\n",
+                           static_cast<unsigned int>(released.cancel));
+            }
+            if (released.cleanup != UmhGateError::Ok) {
+                pr_warning("dirtywrap: gate cleanup failed (error=%u)\n",
+                           static_cast<unsigned int>(released.cleanup));
+            }
         };
 
         auto fail_with_cleanup = [&]() -> StageResult {
@@ -618,8 +534,8 @@ namespace lsprivilege::session::backend::dirtywrap {
                     .selinux_unknown = selinux_unknown});
         };
 
-        auto gate_result = UmhGate::setup(as_view(runtime.home_dir),
-                                          kDirtyWrapInitMutexBasePath);
+        auto gate_result = setup_dirtywrap_umh_gate(
+                as_view(runtime.home_dir), kDirtyWrapInitMutexBasePath);
         if (!gate_result.has_value()) {
             pr_warning("dirtywrap: gate setup failed (error=%u home=%s)\n",
                        static_cast<unsigned int>(gate_result.error()),
@@ -628,7 +544,7 @@ namespace lsprivilege::session::backend::dirtywrap {
         }
         gate.emplace(std::move(*gate_result));
 
-        if (dirtywrap_validate_path(as_view(gate->forwarder_script_path()),
+        if (dirtywrap_validate_path(as_view(gate->entry_path()),
                                     kModulePathCapacity) !=
                     DirtyWrapPathError::Ok ||
             dirtywrap_validate_path(as_view(gate->gate_dir()),
@@ -637,7 +553,7 @@ namespace lsprivilege::session::backend::dirtywrap {
             pr_warning("dirtywrap: gate path exceeds module field capacity\n");
             return fail_with_cleanup();
         }
-        const std::string &mutex_path = gate->init_mutex_path();
+        const std::string &mutex_path = gate->auxiliary_path();
         if (dirtywrap_validate_path(
                     as_view(mutex_path),
                     static_cast<std::size_t>(
@@ -657,7 +573,7 @@ namespace lsprivilege::session::backend::dirtywrap {
 
         std::vector<std::byte> patched_module = module_bytes;
         const ModuleImagePaths module_paths{
-                as_view(gate->forwarder_script_path()),
+                as_view(gate->entry_path()),
                 as_view(runtime.root_script_path),
                 as_view(gate->gate_dir()),
         };

@@ -2,6 +2,7 @@
 #define LSPRIVILEGE_DIRTYWRAP_PROCEDURE_HPP
 
 #include "session/stage_types.hpp"
+#include "support/path.hpp"
 
 #include <array>
 #include <cstddef>
@@ -184,44 +185,39 @@ namespace lsprivilege::session::backend::dirtywrap {
         return DirtyWrapConfigError::Ok;
     }
 
-    [[nodiscard]] inline DirtyWrapPathError dirtywrap_validate_path(
-            std::string_view path, std::size_t capacity) noexcept {
-        if (path.empty()) return DirtyWrapPathError::Empty;
-        if (path.find('\0') != std::string_view::npos) {
-            return DirtyWrapPathError::EmbeddedNul;
-        }
-        if (capacity == 0 || path.size() >= capacity) {
+    namespace dirtywrap_detail {
+        [[nodiscard]] inline DirtyWrapPathError to_dirtywrap_path_error(
+                support::PathError error) noexcept {
+            switch (error) {
+                case support::PathError::Ok:
+                    return DirtyWrapPathError::Ok;
+                case support::PathError::Empty:
+                    return DirtyWrapPathError::Empty;
+                case support::PathError::EmbeddedNul:
+                    return DirtyWrapPathError::EmbeddedNul;
+                case support::PathError::TooLong:
+                    return DirtyWrapPathError::TooLong;
+            }
             return DirtyWrapPathError::TooLong;
         }
-        return DirtyWrapPathError::Ok;
+    } // namespace dirtywrap_detail
+
+    [[nodiscard]] inline DirtyWrapPathError dirtywrap_validate_path(
+            std::string_view path, std::size_t capacity) noexcept {
+        return dirtywrap_detail::to_dirtywrap_path_error(
+                support::validate_path(path, capacity));
     }
 
     [[nodiscard]] inline std::expected<std::string, DirtyWrapPathError>
     dirtywrap_artifact_path(std::string_view home,
                             std::string_view filename,
                             std::size_t capacity) {
-        if (const DirtyWrapPathError error =
-                    dirtywrap_validate_path(home, capacity);
-            error != DirtyWrapPathError::Ok) {
-            return std::unexpected(error);
+        auto result = support::join_path(home, filename, capacity);
+        if (!result.has_value()) {
+            return std::unexpected(
+                    dirtywrap_detail::to_dirtywrap_path_error(result.error()));
         }
-        if (const DirtyWrapPathError error =
-                    dirtywrap_validate_path(filename, capacity);
-            error != DirtyWrapPathError::Ok) {
-            return std::unexpected(error);
-        }
-        const bool needs_separator = home.back() != '/';
-        const std::size_t fixed =
-                home.size() + (needs_separator ? 1U : 0U);
-        if (fixed >= capacity || filename.size() >= capacity - fixed) {
-            return std::unexpected(DirtyWrapPathError::TooLong);
-        }
-        std::string result;
-        result.reserve(fixed + filename.size());
-        result.append(home.data(), home.size());
-        if (needs_separator) result.push_back('/');
-        result.append(filename.data(), filename.size());
-        return result;
+        return *result;
     }
 
     /* Classification of a DirtyWrap failure after cleanup was attempted.

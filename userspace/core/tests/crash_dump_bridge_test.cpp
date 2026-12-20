@@ -4,6 +4,7 @@
 
 #include "ktls_platform_fake.hpp"
 
+#include "platform/proc.hpp"
 #include "session/backend/cve_2026_145930/crash_dump_bridge.hpp"
 #include "session/backend/cve_2026_145930/crash_dump_runner.hpp"
 #include "session/backend/cve_2026_145930/patch_transaction.hpp"
@@ -174,8 +175,10 @@ namespace lsprivilege::session::backend::dirtywrap::crash_dump_runner {
         child_token = token;
         return 0;
     }
+} // namespace lsprivilege::session::backend::dirtywrap::crash_dump_runner
 
-    std::int32_t wait_helper(
+namespace lsprivilege::platform {
+    std::int32_t wait_child_zero(
         std::int64_t child_token, std::uint32_t timeout_ms) noexcept {
         using namespace test_bridge;
         RunnerState &state = runner();
@@ -201,7 +204,7 @@ namespace lsprivilege::session::backend::dirtywrap::crash_dump_runner {
         }
         return 0;
     }
-} // namespace lsprivilege::session::backend::dirtywrap::crash_dump_runner
+} // namespace lsprivilege::platform
 
 namespace {
     void test_stage_exact_success_and_arguments() {

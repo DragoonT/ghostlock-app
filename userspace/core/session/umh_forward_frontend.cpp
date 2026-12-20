@@ -1,9 +1,9 @@
 #include "session/root_child_frontend.hpp"
 
 #include "kernelsnitch/utils.h"
-#include "session/backend/cve_2026_145930/umh_gate.hpp"
 #include "session/exploit_session.hpp"
 #include "session/handoff_probe.hpp"
+#include "session/umh_gate_service.hpp"
 #include "support/run_state.hpp"
 
 namespace lsprivilege::session::frontend {
@@ -15,7 +15,7 @@ namespace lsprivilege::session::frontend {
                                       const VictimChain &chain) {
         support::run_state::enter("handoff");
         (void) chain;
-        using backend::dirtywrap::UmhGateError;
+        using platform::MarkerGateError;
 
         if (!session.umh_gate.has_value() ||
             !session.umh_gate->setup_complete()) {
@@ -23,34 +23,33 @@ namespace lsprivilege::session::frontend {
             session.umh_gate.reset();
             return StageResult::Failed;
         }
-        backend::dirtywrap::UmhGate &gate = *session.umh_gate;
+        platform::MarkerGate &gate = *session.umh_gate;
 
         auto fail_and_release = [&](const char *message,
-                                    UmhGateError status) -> StageResult {
+                                    MarkerGateError status) -> StageResult {
             pr_warning("%s (error=%u)\n", message,
                        static_cast<unsigned int>(status));
-            const UmhGateError cancel_status = gate.cancel();
-            if (cancel_status != UmhGateError::Ok) {
+            const UmhGateReleaseResult released = release_umh_gate(
+                    session.umh_gate, UmhGateReleaseMode::CancelAndCleanup);
+            if (released.cancel != MarkerGateError::Ok) {
                 pr_warning("umh_forward: gate cancel failed (error=%u)\n",
-                           static_cast<unsigned int>(cancel_status));
+                           static_cast<unsigned int>(released.cancel));
             }
-            const UmhGateError cleanup_status = gate.cleanup();
-            if (cleanup_status != UmhGateError::Ok) {
+            if (released.cleanup != MarkerGateError::Ok) {
                 pr_warning("umh_forward: gate cleanup failed (error=%u)\n",
-                           static_cast<unsigned int>(cleanup_status));
+                           static_cast<unsigned int>(released.cleanup));
             }
-            session.umh_gate.reset();
             return StageResult::Failed;
         };
 
-        const UmhGateError signal_status = gate.signal_go();
-        if (signal_status != UmhGateError::Ok) {
+        const MarkerGateError signal_status = gate.signal_go();
+        if (signal_status != MarkerGateError::Ok) {
             return fail_and_release("umh_forward: failed to signal go",
                                     signal_status);
         }
-        const UmhGateError dispatched_status =
+        const MarkerGateError dispatched_status =
                 gate.wait_dispatched(kUmhForwardDispatchedTimeoutMs);
-        if (dispatched_status != UmhGateError::Ok) {
+        if (dispatched_status != MarkerGateError::Ok) {
             return fail_and_release(
                     "umh_forward: forwarder did not consume go in time",
                     dispatched_status);
@@ -85,12 +84,12 @@ namespace lsprivilege::session::frontend {
             pr_warning("temporary root ready; %s module load pending\n",
                        mgr_name);
 
-        const UmhGateError cleanup_status = gate.cleanup();
-        if (cleanup_status != UmhGateError::Ok) {
+        const UmhGateReleaseResult released = release_umh_gate(
+                session.umh_gate, UmhGateReleaseMode::CleanupOnly);
+        if (released.cleanup != MarkerGateError::Ok) {
             pr_warning("umh_forward: gate cleanup failed (error=%u)\n",
-                       static_cast<unsigned int>(cleanup_status));
+                       static_cast<unsigned int>(released.cleanup));
         }
-        session.umh_gate.reset();
         support::run_state::complete("handoff");
         return StageResult::Done;
     }
