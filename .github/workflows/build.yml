@@ -38,23 +38,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Free disk space for DDK image
-        run: |
-          sudo rm -rf \
-            /usr/local/lib/android \
-            /usr/share/dotnet \
-            /opt/ghc \
-            /usr/local/.ghcup \
-            /opt/hostedtoolcache/CodeQL \
-            /usr/local/share/boost \
-            /usr/share/swift \
-            /usr/local/share/chromium \
-            /usr/local/share/powershell \
-            /opt/microsoft
-          sudo apt-get clean
-          docker system prune -af --volumes
-          df -h /
-
       - name: Pull DDK image and build module
         run: |
           image="ghcr.io/ylarod/ddk:${{ matrix.kmi }}"
