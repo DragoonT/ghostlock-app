@@ -18,8 +18,8 @@
     .equ O_CLOEXEC, 0x80000
     .equ SELINUX_CONTEXT_LENGTH, 22
 
-    .equ MUTEX_PATH_CAPACITY, 512
-    .equ KO_TARGET_PATH_CAPACITY, 512
+    .equ MUTEX_PATH_CAPACITY, 256
+    .equ KO_TARGET_PATH_CAPACITY, 256
 
     .section .dirtywrap_init_hook,"ax",@progbits
     .p2align 2
